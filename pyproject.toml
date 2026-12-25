@@ -3,6 +3,8 @@ name = "internet-radio"
 version = "0.1.0"
 description = "公開KiwiSDR受信機をAPIで操作するアマチュア無線インターネットラジオ基盤"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
