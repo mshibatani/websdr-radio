@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>internet-radio</title>
+<style>
+  :root { color-scheme: light dark; --muted: #888; --accent: #2f7de1; --warn: #d9822b; --bad: #d64545; }
+  body { font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif; margin: 0 auto; max-width: 980px; padding: 16px; line-height: 1.5; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  h2 { font-size: 1.05rem; margin: 0 0 8px; }
+  section { border: 1px solid #8884; border-radius: 8px; padding: 12px 14px; margin: 12px 0; }
+  .note { color: var(--muted); font-size: .85rem; margin: 0 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+  label { display: inline-flex; gap: 4px; align-items: center; }
+  input[type=text], input[type=number] { padding: 4px 6px; }
+  input.host { width: 16em; } input.short { width: 6em; }
+  button { padding: 4px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: 4px; }
+  table { border-collapse: collapse; width: 100%; font-size: .88rem; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #8883; vertical-align: top; }
+  th { font-weight: 600; }
+  .scroll { max-height: 320px; overflow: auto; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .free0 { color: var(--bad); } .free1 { color: var(--warn); }
+  .status-grid { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: .92rem; }
+  .status-grid dt { color: var(--muted); }
+  .status-grid dd { margin: 0; font-variant-numeric: tabular-nums; }
+  #smeter { width: 260px; height: 140px; display: block; border-radius: 6px; box-shadow: inset 0 0 0 1px #0003; }
+  .error { color: var(--bad); white-space: pre-wrap; }
+  .star { background: none; border: none; cursor: pointer; font-size: 1.1rem; padding: 0 4px; opacity: .25; }
+  .star.on { opacity: 1; }
+  .waiting { color: var(--muted); }
+  .wf-unavailable { border: 1px solid var(--bad); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+  .wf-unavailable p { margin: 4px 0; }
+  .limit-warn { color: var(--bad); font-weight: bold; }
+  .waiting::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .5em;
+    border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+    vertical-align: -.1em; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .big { font-size: 1.4rem; font-weight: 600; }
+  meter { width: 160px; }
+  .wf-wrap { position: relative; margin: 8px 0; user-select: none; }
+  .wf-wrap canvas { display: block; width: 100%; image-rendering: pixelated; }
+  #wf-scale { height: 28px; background: #111; cursor: crosshair; }
+  #wf-canvas { height: 260px; background: #000; cursor: crosshair; }
+  #wf-tip { position: absolute; top: 30px; pointer-events: none; background: #000c; color: #fff;
+            font-size: .8rem; padding: 1px 5px; border-radius: 3px; white-space: nowrap; display: none; }
+  #wf-mode { font-size: .85rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<h1>internet-radio</h1>
+<p class="note">公開されている KiwiSDR 受信機を借りて聴く簡易UIです。受信機は個人が無料で公開しているものです。
+接続は全体で1本だけで、空き具合によって10〜60分で自動的に切断されます。誰も聴いていない状態が2分続いた場合も切断されます。</p>
+
+<section>
+  <h2>1. 受信機を探す</h2>
+  <div class="row">
+    <label>キーワード <input type="text" id="q" value="Japan" placeholder="Japan, Tokyo など"></label>
+    <label><input type="checkbox" id="available" checked> 空きのある受信機だけ</label>
+    <label><input type="checkbox" id="starred-only"> ⭐だけ</label>
+    <button id="search">検索</button>
+    <span class="note" id="listing-info"></span>
+  </div>
+  <div class="scroll">
+    <table>
+      <thead><tr><th title="接続できた受信機。クリックで付け外し">⭐</th><th>名前</th><th>場所</th><th class="num">空き</th><th>帯域 (kHz)</th><th></th></tr></thead>
+      <tbody id="receivers"></tbody>
+    </table>
+  </div>
+  <p class="note">一覧の接続数は数分前のものです。接続する直前に、受信機に最新の空き状況を問い合わせます。</p>
+</section>
+
+<section>
+  <h2>2. 接続する</h2>
+  <div class="row">
+    <label>ホスト <input type="text" class="host" id="host" placeholder="example.kiwisdr.com"></label>
+    <label>ポート <input type="number" class="short" id="port" value="8073" min="1" max="65535"></label>
+  </div>
+  <div class="row">
+    <label>周波数 <input type="number" class="short" id="freq" value="7074" step="0.01" min="1" max="30000"> kHz</label>
+    <label>モード <select id="mode">
+      <option>usb</option><option>lsb</option><option>cw</option><option>am</option><option>nbfm</option>
+    </select></label>
+    <label>最大 <input type="number" class="short" id="max-minutes" placeholder="自動" min="1" max="60"> 分</label>
+    <button class="primary" id="connect">接続して聴く</button>
+  </div>
+  <div class="waiting" id="connect-state" hidden></div>
+  <div class="error" id="connect-error"></div>
+</section>
+
+<section>
+  <h2>3. 受信中</h2>
+  <div id="idle-view"><p class="note" id="not-connected">接続していません。</p></div>
+  <div id="live-view" hidden>
+    <div class="row">
+      <span class="big" id="live-freq"></span>
+      <span id="live-receiver"></span>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="wf-on" checked> ウォーターフォール</label>
+      <span id="wf-controls">
+      <button id="wf-zoom-out" title="表示幅を広げる">広く</button>
+      <button id="wf-zoom-in" title="表示幅を狭める">狭く</button>
+      <button id="wf-center" title="受信中の周波数を中央にする">中央へ</button>
+      <label>速度 <select id="wf-speed">
+        <option value="1hz">1秒に1回</option><option value="med" selected>中速</option><option value="fast">速い</option>
+      </select></label>
+      </span>
+      <span id="wf-mode"></span>
+    </div>
+    <div class="wf-unavailable" id="wf-unavailable" hidden>
+      <p id="wf-unavailable-text"></p>
+      <p class="note" id="wf-unavailable-note"></p>
+      <button id="wf-retry">もう一度試す</button>
+    </div>
+    <div class="wf-wrap" id="wf-wrap">
+      <canvas id="wf-scale" width="1024" height="28"></canvas>
+      <canvas id="wf-canvas" width="1024" height="260"></canvas>
+      <div id="wf-tip"></div>
+    </div>
+    <p class="note">信号をクリックするとその周波数に合わせます。ウォーターフォールは表示している間だけ受信機の枠を使い、
+      閉じると（タブを裏に回したときも）手放します。受信機のウォーターフォール枠が埋まっているときは表示できません。</p>
+    <dl class="status-grid">
+      <dt>残り時間</dt><dd id="live-remaining"></dd>
+      <dt>受信機の制限</dt><dd><span id="live-limit"></span>
+        <button class="primary" id="still-listening" hidden>まだ聴いています</button></dd>
+      <dt>受信機の混み具合</dt><dd id="live-users"></dd>
+      <dt>Sメーター</dt><dd><canvas id="smeter" width="260" height="140" title="受信機のSメーター（S9 = -73 dBm、1目盛り6 dB）"></canvas>
+        <div><span id="live-rssi"></span></div></dd>
+      <dt>聴取者</dt><dd id="live-listeners"></dd>
+      <dt>録音</dt><dd id="live-recording"></dd>
+    </dl>
+    <div class="row">
+      <button data-step="-1">−1 kHz</button><button data-step="-0.1">−0.1</button>
+      <input type="number" class="short" id="tune-freq" step="0.01" min="1" max="30000">
+      <button data-step="0.1">+0.1</button><button data-step="1">+1 kHz</button>
+      <span>kHz</span>
+      <select id="tune-mode"><option>usb</option><option>lsb</option><option>cw</option><option>am</option><option>nbfm</option></select>
+    </div>
+    <div class="row">
+      <label>音量 <input type="range" id="volume" min="0" max="2" step="0.05" value="1"></label>
+      <button id="listen">音声を再接続</button>
+      <button id="rec">録音開始</button>
+      <a id="snapshot" href="/api/audio/snapshot?seconds=10" download="snapshot.wav">直近10秒をWAVで保存</a>
+      <button id="disconnect">切断</button>
+    </div>
+    <div class="error" id="live-error"></div>
+  </div>
+  <p class="note" id="last-end"></p>
+</section>
+
+<section>
+  <h2>録音</h2>
+  <button id="refresh-recordings">一覧を更新</button>
+  <table><tbody id="recordings"></tbody></table>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const END_REASONS = {
+  user: "利用者が切断しました", time_limit: "接続時間の上限に達しました", idle: "誰も聴いていない状態が続いたため切断しました",
+  remote_disconnect: "受信機側から切断されました", switched: "別の受信機に切り替えました", error: "エラーで切断しました",
+  shutdown: "サーバーが停止しました",
+};
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method, headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    let detail = data.detail;
+    if (Array.isArray(detail)) detail = detail.map(fieldError).join("\n");
+    throw new Error(detail || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+// 入力チェックのエラー（英語）を、どの欄の何が悪いかがわかる日本語にする
+const FIELD_NAMES = {
+  host: "ホスト", port: "ポート", freq_khz: "周波数", mode: "モード", max_minutes: "最大（分）",
+  zoom: "ズーム", center_khz: "中心周波数", speed: "速度", name: "名前",
+};
+function fieldError(d) {
+  const field = (d.loc || []).filter((x) => x !== "body").join(".");
+  const label = FIELD_NAMES[field] || field;
+  const c = d.ctx || {};
+  const why = {
+    missing: "を入力してください",
+    string_too_short: "を入力してください",
+    string_too_long: `が長すぎます（${c.max_length}文字まで）`,
+    greater_than: `は ${c.gt} より大きい値にしてください`,
+    greater_than_equal: `は ${c.ge} 以上にしてください`,
+    less_than_equal: `は ${c.le} 以下にしてください`,
+    int_parsing: "は整数で入力してください",
+    float_parsing: "は数字で入力してください",
+  }[d.type];
+  return why ? `${label}${why}` : `${label}: ${d.msg}`;
+}
+
+function cell(row, text, cls) {
+  const td = row.insertCell();
+  td.textContent = text ?? "";
+  if (cls) td.className = cls;
+  return td;
+}
+
+// ---------------------------------------------------------------- 受信機一覧
+// ⭐は接続できた受信機に自動で付く（サーバーに保存されるので、別の端末から開いても同じ）。クリックで付け外しできる
+async function search() {
+  const starredOnly = $("starred-only").checked;
+  const params = new URLSearchParams(starredOnly
+    ? { starred: true, limit: 1000 }  // ⭐だけのときはキーワードと空きで絞らない
+    : { q: $("q").value, available: $("available").checked, limit: 200 });
+  const tbody = $("receivers");
+  tbody.replaceChildren();
+  try {
+    const data = await api("GET", `/api/receivers?${params}`);
+    let rows = data.receivers;
+    if (starredOnly) {
+      // 今の公開一覧に出ていない（停止中などの）⭐も並べる
+      const { favorites } = await api("GET", "/api/favorites");
+      const listed = new Set(rows.map((r) => `${r.host.toLowerCase()}:${r.port}`));
+      for (const f of favorites) {
+        if (listed.has(`${f.host.toLowerCase()}:${f.port}`)) continue;
+        rows.push({ ...f, starred: true, unlisted: true });
+      }
+    }
+    $("listing-info").textContent = `${rows.length} 台` + (data.stale ? "（取得に失敗したため古い一覧を表示しています）" : "");
+    for (const r of rows) {
+      const row = tbody.insertRow();
+      row.insertCell().append(starButton(r));
+      cell(row, (r.name || r.host) + (r.has_time_limits ? " ⏳" : "")).title = r.last_connected_at
+        ? `最後に接続: ${new Date(r.last_connected_at).toLocaleString("ja-JP")}（${r.connect_count} 回）` : "";
+      cell(row, r.unlisted ? `${r.location || ""}（今の公開一覧に出ていません）` : r.location);
+      cell(row, r.users_max == null ? "?" : `${r.free_slots}/${r.users_max}`, `num free${Math.min(r.free_slots ?? 0, 2)}`);
+      cell(row, r.band_low_khz == null ? "" : `${r.band_low_khz}–${r.band_high_khz}`);
+      const btn = document.createElement("button");
+      btn.textContent = "選ぶ";
+      btn.onclick = () => {
+        $("host").value = r.host; $("port").value = r.port;
+        showServerError();
+        $("host").scrollIntoView({ block: "center" });
+      };
+      row.insertCell().append(btn);
+    }
+  } catch (e) {
+    $("listing-info").textContent = e.message;
+  }
+}
+
+function starButton(r) {
+  const b = document.createElement("button");
+  b.className = "star" + (r.starred ? " on" : "");
+  b.textContent = "⭐";
+  b.title = r.starred ? "⭐を外す" : "⭐を付ける";
+  b.onclick = async () => {
+    try {
+      if (r.starred) {
+        await api("DELETE", `/api/favorites?${new URLSearchParams({ host: r.host, port: r.port })}`);
+      } else {
+        await api("PUT", "/api/favorites", { host: r.host, port: r.port, name: r.name || "" });
+      }
+      r.starred = !r.starred;
+      b.className = "star" + (r.starred ? " on" : "");
+      b.title = r.starred ? "⭐を外す" : "⭐を付ける";
+    } catch (e) {
+      $("listing-info").textContent = e.message;
+    }
+  };
+  return b;
+}
+
+// ---------------------------------------------------------------- 音声再生
+let audioCtx = null, gainNode = null, ws = null, playTime = 0;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = Number($("volume").value);
+    gainNode.connect(audioCtx.destination);
+  }
+  audioCtx.resume();
+}
+
+function listen() {
+  ensureAudio();
+  if (ws) ws.close();
+  let rate = 12000;
+  const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/audio`);
+  sock.binaryType = "arraybuffer";
+  let rssi = null;
+  sock.onmessage = (ev) => {
+    if (typeof ev.data === "string") {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "s") { rssi = msg.rssi_dbm; return; } // 直後の音声と同じ時点のSメーター値
+      if (msg.type === "meta") rate = msg.sample_rate;
+      else if (msg.type === "end" || msg.type === "error") refresh();
+      return;
+    }
+    const pcm = new Int16Array(ev.data);
+    if (!pcm.length) return;
+    const buf = audioCtx.createBuffer(1, pcm.length, rate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(gainNode);
+    const now = audioCtx.currentTime;
+    // 途切れたときや遅れすぎたときは、少し先から再生し直す
+    if (playTime < now + 0.05 || playTime > now + 1.0) playTime = now + 0.25;
+    src.start(playTime);
+    if (rssi != null) { meterQueue.push({ t: playTime, dbm: rssi }); rssi = null; } // 音が鳴る瞬間に針を動かす
+    playTime += buf.duration;
+  };
+  sock.onclose = () => { if (ws === sock) ws = null; };
+  ws = sock;
+}
+
+function stopListening() {
+  if (ws) { ws.close(); ws = null; }
+  meterQueue.length = 0;
+}
+
+// ---------------------------------------------------------------- Sメーター（針式）
+// 受信機は音声の1かたまり（約43ミリ秒）ごとにSメーターの値を送ってくる。音声と一緒に受け取り、
+// その音声を鳴らす瞬間に針の目標を切り替える（モールスの断続に合わせて振れる）。
+// 針は「ばね＋ダンパー」で動かし、アナログのメーターらしく少し行き過ぎてから落ち着くようにする。
+const meterQueue = [];               // {t: 鳴らす時刻（audioCtx の時計）, dbm}
+const meter = {
+  pos: -127, vel: 0,                 // 針の位置（dBm）と速さ
+  target: -127,                      // 針が向かう値
+  peak: -127, peakAt: 0,             // ピークの印（ゆっくり下がる）
+  statusDbm: null,                   // 音声を聴いていないときは、2秒ごとの状態の値を使う
+  textAt: 0, last: 0,
+};
+const METER_MIN = -127, METER_MAX = -13;        // S0 〜 S9+60
+const METER_OMEGA = 2 * Math.PI * 7;            // 針の固有振動数（大きいほど速く追う。7 Hz なら20ミリ秒ほどで立ち上がる）
+const METER_ZETA = 0.55;                        // 減衰（1 未満なので少し行き過ぎる）
+const meterCanvas = $("smeter"), meterFace = document.createElement("canvas");
+
+function sUnits(dbm) {
+  if (dbm == null) return "";
+  if (dbm <= -73) return `S${Math.max(0, Math.round((dbm + 127) / 6))}`;
+  return `S9+${Math.round(dbm + 73)}`;
+}
+
+// 目盛り板は変わらないので、一度だけ描いておく
+function drawMeterFace() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = 260, H = 140;
+  for (const c of [meterCanvas, meterFace]) { c.width = W * dpr; c.height = H * dpr; }
+  const g = meterFace.getContext("2d");
+  g.scale(dpr, dpr);
+  const grad = g.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, "#fff7e0"); grad.addColorStop(1, "#f0dfb0");
+  g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  const cx = W / 2, cy = H + 40, R = 150;
+  const ang = (dbm) => -Math.PI / 2 + ((dbm - METER_MIN) / (METER_MAX - METER_MIN) - 0.5) * 1.4;
+  // 目盛りの弧（S9 より上は赤）
+  g.lineWidth = 2;
+  g.strokeStyle = "#222"; g.beginPath(); g.arc(cx, cy, R, ang(METER_MIN), ang(-73)); g.stroke();
+  g.strokeStyle = "#c22"; g.lineWidth = 4; g.beginPath(); g.arc(cx, cy, R, ang(-73), ang(METER_MAX)); g.stroke();
+  g.font = "bold 12px system-ui"; g.textAlign = "center"; g.textBaseline = "middle";
+  const tick = (dbm, len, label, color) => {
+    const a = ang(dbm), c = Math.cos(a), s = Math.sin(a);
+    g.strokeStyle = color; g.lineWidth = label ? 2 : 1;
+    g.beginPath(); g.moveTo(cx + c * R, cy + s * R); g.lineTo(cx + c * (R + len), cy + s * (R + len)); g.stroke();
+    if (label) { g.fillStyle = color; g.fillText(label, cx + c * (R + 20), cy + s * (R + 20)); }
+  };
+  for (let n = 0; n <= 9; n++) tick(-127 + n * 6, n % 2 ? 10 : 6, n % 2 ? String(n) : "", "#222");
+  for (const db of [10, 20, 30, 40, 50, 60]) tick(-73 + db, db % 20 ? 6 : 10, db % 20 ? "" : `+${db}`, "#c22");
+  g.fillStyle = "#555"; g.font = "bold 14px system-ui"; g.fillText("S", 22, 26);
+  g.font = "10px system-ui"; g.fillText("dB", W - 20, 26);
+  meter.geom = { cx, cy, R, ang };
+}
+
+function drawMeter(ts) {
+  requestAnimationFrame(drawMeter);
+  if (!meter.geom) drawMeterFace();
+  const dt = Math.min(0.05, meter.last ? (ts - meter.last) / 1000 : 0);
+  meter.last = ts;
+  // 目標値: 聴いているときは鳴っている音声の値、そうでなければ状態の値
+  if (ws && audioCtx) {
+    const now = audioCtx.currentTime;
+    while (meterQueue.length && meterQueue[0].t <= now) meter.target = meterQueue.shift().dbm;
+  } else if (meter.statusDbm != null) {
+    meter.target = meter.statusDbm;
+  } else {
+    meter.target = METER_MIN;
+  }
+  if (!current || !current.connected) meter.target = METER_MIN;
+  // 針の動き（ばね＋ダンパー）。細かく刻んで計算する
+  const steps = Math.max(1, Math.ceil(dt / 0.002)), h = dt / steps;
+  for (let i = 0; i < steps; i++) {
+    const acc = METER_OMEGA * METER_OMEGA * (meter.target - meter.pos) - 2 * METER_ZETA * METER_OMEGA * meter.vel;
+    meter.vel += acc * h;
+    meter.pos += meter.vel * h;
+  }
+  meter.pos = Math.max(METER_MIN - 3, Math.min(METER_MAX + 3, meter.pos)); // 針止めに当たる
+  // ピークの印: 上がったらすぐ追い、1秒保ってからゆっくり下がる
+  if (meter.target >= meter.peak) { meter.peak = meter.target; meter.peakAt = ts; }
+  else if (ts - meter.peakAt > 1000) meter.peak = Math.max(meter.target, meter.peak - 15 * dt);
+
+  const g = meterCanvas.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.drawImage(meterFace, 0, 0);
+  g.scale(dpr, dpr);
+  const { cx, cy, R, ang } = meter.geom;
+  const line = (dbm, r0, r1, color, width) => {
+    const a = ang(Math.max(METER_MIN - 3, Math.min(METER_MAX + 3, dbm)));
+    g.strokeStyle = color; g.lineWidth = width; g.lineCap = "round";
+    g.beginPath(); g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); g.stroke();
+  };
+  if (current && current.connected) line(meter.peak, R - 14, R + 2, "#e0303088", 3);
+  g.shadowColor = "#0005"; g.shadowBlur = 3; g.shadowOffsetX = 2; g.shadowOffsetY = 2;
+  line(meter.pos, 40, R + 6, "#111", 2);
+  g.shadowColor = "transparent";
+  // 数字は読みやすいように4回/秒だけ書き換える
+  if (ts - meter.textAt > 250) {
+    meter.textAt = ts;
+    $("live-rssi").textContent = current && current.connected && meter.target > METER_MIN
+      ? `${sUnits(meter.target)}（${meter.target.toFixed(1)} dBm）` : "";
+  }
+}
+requestAnimationFrame(drawMeter);
+
+// ---------------------------------------------------------------- 接続・操作
+async function connect() {
+  const key = serverKey();
+  $("connect-error").textContent = "";
+  ensureAudio(); // クリック中に作らないと音が出ないブラウザがある
+  const body = {
+    host: $("host").value.trim(), port: Number($("port").value),
+    freq_khz: Number($("freq").value), mode: $("mode").value,
+  };
+  if ($("max-minutes").value) body.max_minutes = Number($("max-minutes").value);
+  if (!body.host) {
+    $("connect-error").textContent = "ホストを入力するか、一覧から受信機を選んでください";
+    return;
+  }
+  setConnecting(true);
+  try {
+    render(await api("POST", "/api/session", body));
+    forgetServerError(key);
+    search(); // 接続できた受信機に⭐が付いたので一覧を更新する
+    listen();
+  } catch (e) {
+    recordServerError(key, e.message);
+    if (key === serverKey()) showServerError();
+  } finally {
+    setConnecting(false);
+  }
+}
+
+// 接続エラーは受信機（ホスト:ポート）ごとに覚えておき、選んでいる受信機の前回のエラーだけを表示する
+const ERRORS_KEY = "internet-radio.connect-errors";
+const ERRORS_KEEP = 50;
+
+function serverKey() {
+  return `${$("host").value.trim().toLowerCase()}:${Number($("port").value) || ""}`;
+}
+
+function loadServerErrors() {
+  try { return JSON.parse(localStorage.getItem(ERRORS_KEY)) || {}; } catch { return {}; }
+}
+
+function saveServerErrors(errors) {
+  const newest = Object.entries(errors).sort((a, b) => b[1].at - a[1].at).slice(0, ERRORS_KEEP);
+  try { localStorage.setItem(ERRORS_KEY, JSON.stringify(Object.fromEntries(newest))); } catch { /* 保存できなくても表示は続ける */ }
+}
+
+function recordServerError(key, message) {
+  const errors = loadServerErrors();
+  errors[key] = { message, at: Date.now() };
+  saveServerErrors(errors);
+}
+
+function forgetServerError(key) {
+  const errors = loadServerErrors();
+  if (key in errors) { delete errors[key]; saveServerErrors(errors); }
+}
+
+function showServerError() {
+  const e = loadServerErrors()[serverKey()];
+  $("connect-error").textContent = e
+    ? `前回のエラー（${new Date(e.at).toLocaleString("ja-JP")}）: ${e.message}`
+    : "";
+}
+
+// 接続の交渉中は、ボタンを押せなくして経過時間を見せる（待っているのか止まっているのかわかるように）
+const CONNECT_GIVE_UP_SEC = 30; // 空き確認（最大10秒）＋ 交渉（最大20秒）
+let connectTimer = null;
+
+function setConnecting(on) {
+  clearInterval(connectTimer);
+  const btn = $("connect");
+  btn.disabled = on;
+  btn.textContent = on ? "接続中…" : "接続して聴く";
+  for (const id of ["host", "port", "max-minutes"]) $(id).disabled = on;
+  $("connect-state").hidden = !on;
+  if (!on) return;
+  const started = Date.now();
+  const tick = () => {
+    const sec = Math.floor((Date.now() - started) / 1000);
+    $("connect-state").textContent =
+      `受信機の空きを確認して接続を交渉しています… ${sec} 秒経過` +
+      `（応答がなければ最大 ${CONNECT_GIVE_UP_SEC} 秒ほどで中止します）`;
+  };
+  tick();
+  connectTimer = setInterval(tick, 500);
+}
+
+// 周波数・モードは変えたらすぐ反映する。±ボタンの連打は止まってから1回だけ送る
+let tuneTimer = null;
+
+function scheduleTune(delay = 200) {
+  clearTimeout(tuneTimer);
+  tuneTimer = setTimeout(tune, delay);
+}
+
+async function tune() {
+  clearTimeout(tuneTimer);
+  tuneTimer = null;
+  $("live-error").textContent = "";
+  const freq = Number($("tune-freq").value);
+  if (!current || !current.connected || !freq) return;
+  if (freq === current.freq_khz && $("tune-mode").value === current.mode) return;
+  try {
+    render(await api("PATCH", "/api/session", { freq_khz: freq, mode: $("tune-mode").value }));
+  } catch (e) { $("live-error").textContent = e.message; }
+}
+
+async function action(method, path) {
+  $("live-error").textContent = "";
+  try { await api(method, path); } catch (e) { $("live-error").textContent = e.message; }
+  refresh();
+  loadRecordings();
+}
+
+// ---------------------------------------------------------------- 表示
+let current = null;
+
+function render(s) {
+  current = s;
+  $("live-view").hidden = !s.connected;
+  $("idle-view").hidden = s.connected;
+  if (s.last_end) {
+    const at = new Date(s.last_end.at).toLocaleTimeString();
+    $("last-end").textContent = `前回の切断（${at}、${s.last_end.receiver.host}）: ${END_REASONS[s.last_end.reason] || s.last_end.reason}` +
+      (s.last_end.detail ? `（${s.last_end.detail}）` : "");
+  }
+  if (!s.connected) { stopListening(); closeWaterfall(); return; }
+  syncWaterfall();
+  if (s.waterfall && s.waterfall.slots) {
+    wf.slots = s.waterfall.slots;
+    if (wf.mode === "audio") renderWfUnavailable();
+  }
+  $("live-freq").textContent = `${s.freq_khz.toFixed(Number.isInteger(Math.round(s.freq_khz * 100) / 10) ? 1 : 2)} kHz ${s.mode.toUpperCase()}`;
+  $("live-receiver").textContent = `${s.receiver.name || s.receiver.host}（${s.receiver.host}:${s.receiver.port}）`;
+  const r = s.receiver;
+  $("live-users").textContent = r.users_max == null ? "不明" : `${r.users}/${r.users_max} 使用中（空き ${r.free_slots}）`;
+  meter.statusDbm = s.rssi_dbm;
+  $("live-listeners").textContent = `${s.listeners} 人`;
+  $("live-recording").textContent = s.recording ? `録音中 ${s.recording.seconds} 秒（${s.recording.name}）` : "していません";
+  $("rec").textContent = s.recording ? "録音停止" : "録音開始";
+  // 入力中や送信待ちのときは、画面の値をサーバーの値で上書きしない
+  if (document.activeElement !== $("tune-freq") && !tuneTimer) $("tune-freq").value = s.freq_khz;
+  if (document.activeElement !== $("tune-mode")) $("tune-mode").value = s.mode;
+  limitFetchedAt = Date.now();
+  tick();
+  drawScale();
+}
+
+// 受信機の持ち主が決めた時間制限（⏳）。残り1分になったら、人が押す「まだ聴いています」ボタンを出す。
+// 公式画面の「あと1分」の警告と同じ扱いで、自動では押さない。
+const LIMIT_WARN_SEC = 60;
+let limitFetchedAt = 0;
+
+function renderLimit() {
+  const limit = current.receiver_limit;
+  const btn = $("still-listening");
+  const el = $("live-limit");
+  if (!limit) {
+    el.textContent = "なし";
+    el.className = "";
+    btn.hidden = true;
+    return;
+  }
+  const sec = Math.max(0, Math.round(limit.remaining_seconds - (Date.now() - limitFetchedAt) / 1000));
+  const left = `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, "0")}秒`;
+  const warn = sec <= LIMIT_WARN_SEC;
+  if (limit.kind === "inactivity") {
+    el.textContent = warn
+      ? `あと ${left} で無操作のため切断されます。続けて聴くならボタンを押してください`
+      : `無操作のまま あと ${left} で切断（周波数を変えると戻ります）`;
+  } else {
+    el.textContent = warn
+      ? `あと ${left} で受信機の利用時間の上限（同じIPで24時間あたり）に達し、切断されます。延長はできません`
+      : `同じIPで24時間あたりの利用時間の残り ${left}`;
+  }
+  el.className = warn ? "limit-warn" : "";
+  btn.hidden = !(limit.can_extend && warn);
+}
+
+async function stillListening() {
+  $("still-listening").disabled = true;
+  try {
+    render(await api("POST", "/api/session/still-listening"));
+  } catch (e) {
+    $("live-limit").textContent = e.message;
+  } finally {
+    $("still-listening").disabled = false;
+  }
+}
+
+function tick() {
+  if (!current || !current.connected) return;
+  const sec = Math.max(0, Math.round((new Date(current.ends_at) - Date.now()) / 1000));
+  $("live-remaining").textContent = `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, "0")}秒（${new Date(current.ends_at).toLocaleTimeString()} に自動切断）`;
+  renderLimit();
+}
+
+async function refresh() {
+  try { render(await api("GET", "/api/session")); } catch (e) { /* サーバー停止中など */ }
+}
+
+async function loadRecordings() {
+  const tbody = $("recordings");
+  tbody.replaceChildren();
+  const { recordings } = await api("GET", "/api/recordings").catch(() => ({ recordings: [] }));
+  for (const r of recordings) {
+    const row = tbody.insertRow();
+    const a = document.createElement("a");
+    a.href = `/api/recordings/${encodeURIComponent(r.name)}`;
+    a.textContent = r.name;
+    row.insertCell().append(a);
+    cell(row, `${Math.round(r.bytes / 1024)} KB`, "num");
+    cell(row, r.recording ? "録音中" : new Date(r.modified_at).toLocaleString());
+  }
+  if (!recordings.length) cell(tbody.insertRow(), "まだ録音はありません。");
+}
+
+
+// ---------------------------------------------------------------- ウォーターフォール
+const wf = {
+  sock: null, mode: "off", view: null, // view: {start_khz, span_khz, zoom, center_khz, speed}
+  line: null,                           // 次に届く行の範囲 {start_khz, span_khz}
+  floor: null,                          // 雑音レベルの追従値（色の基準）
+  audioTimer: null,
+};
+const wfCanvas = $("wf-canvas"), wfCtx = wfCanvas.getContext("2d");
+const scaleCanvas = $("wf-scale"), scaleCtx = scaleCanvas.getContext("2d");
+const WF_W = wfCanvas.width, WF_H = wfCanvas.height;
+const wfRow = wfCtx.createImageData(WF_W, 1);
+
+// 黒→青→水色→黄→赤→白 のカラーマップ
+const COLORS = (() => {
+  const stops = [[0, 0, 0, 0], [0.2, 0, 0, 140], [0.4, 0, 150, 220], [0.6, 240, 230, 0], [0.8, 255, 60, 0], [1, 255, 255, 255]];
+  const out = [];
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let k = 0;
+    while (k < stops.length - 2 && t > stops[k + 1][0]) k++;
+    const [t0, r0, g0, b0] = stops[k], [t1, r1, g1, b1] = stops[k + 1];
+    const f = (t - t0) / (t1 - t0);
+    out.push([r0 + (r1 - r0) * f, g0 + (g1 - g0) * f, b0 + (b1 - b0) * f]);
+  }
+  return out;
+})();
+
+function wfWanted() { return $("wf-on").checked && document.visibilityState === "visible"; }
+
+function syncWaterfall() {
+  if (current && current.connected && wfWanted()) openWaterfall();
+  else closeWaterfall();
+}
+
+function openWaterfall() {
+  if (wf.sock) return;
+  const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/waterfall`);
+  sock.binaryType = "arraybuffer";
+  sock.onmessage = (ev) => {
+    if (typeof ev.data === "string") {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "mode") setWfMode(msg);
+      else if (msg.type === "line") wf.line = { start_khz: msg.start_khz, span_khz: msg.span_khz };
+      else if (msg.type === "end" || msg.type === "error") refresh();
+      return;
+    }
+    if (wf.mode === "wide") drawWideRow(new Uint8Array(ev.data));
+  };
+  sock.onclose = () => { if (wf.sock === sock) wf.sock = null; };
+  wf.sock = sock;
+  $("wf-mode").textContent = "接続中…";
+}
+
+function closeWaterfall() {
+  if (wf.sock) { const s = wf.sock; wf.sock = null; s.close(); }
+  wf.mode = "off";
+  showWfUnavailable(false);
+  $("wf-mode").textContent = $("wf-on").checked ? "" : "閉じています（受信機の枠は手放しました）";
+}
+
+function setWfMode(msg) {
+  const sameMode = wf.mode === msg.mode;
+  if (sameMode && msg.mode === "wide") remapHistory(wf.view, msg.view);
+  wf.mode = msg.mode;
+  wf.view = msg.view;
+  // 表示範囲だけの変更なら、届いている行の範囲（line）はそのまま使う（次の line で新しい範囲に切り替わる）
+  if (!sameMode) wf.line = null;
+  $("wf-speed").value = msg.view.speed;
+  wf.detail = msg.detail;
+  if (msg.slots) wf.slots = msg.slots;
+  showWfUnavailable(msg.mode === "audio");
+  if (msg.mode === "wide") {
+    $("wf-mode").textContent = `受信機のウォーターフォール（${msg.view.span_khz.toFixed(msg.view.span_khz < 10 ? 2 : 1)} kHz幅` +
+      (msg.fps ? `、毎秒約${msg.fps}回` : "") + "）";
+  } else if (msg.mode === "pending") {
+    $("wf-mode").textContent = "受信機のウォーターフォール付きの枠を確保しています…（最大5秒）";
+  } else if (msg.mode === "audio") {
+    $("wf-mode").textContent = "";
+  }
+  drawScale();
+}
+
+// 受信機のウォーターフォール枠が埋まっていて表示できないときは、ウォーターフォールを隠して理由を数とともに出す
+function showWfUnavailable(on) {
+  $("wf-wrap").hidden = on;
+  $("wf-controls").hidden = on;
+  $("wf-unavailable").hidden = !on;
+  if (on) renderWfUnavailable();
+}
+
+function renderWfUnavailable() {
+  const slots = wf.slots || {};
+  const total = slots.wf_total, used = slots.wf_used;
+  const name = current && current.receiver ? (current.receiver.name || current.receiver.host) : "この受信機";
+  let text;
+  if (total != null && used != null && used >= total) {
+    text = `この受信機が提供できるウォーターフォールの上限に達しています（ウォーターフォール枠 ${used}/${total} 使用中）。` +
+      "ウォーターフォールは表示できません。";
+  } else if (total != null && used != null) {
+    text = `ウォーターフォール枠に空きが出ました（${used}/${total} 使用中）。まもなく自動で表示を試みます。`;
+  } else {
+    const why = (wf.detail || "").includes("応答なし") ? "受信機から応答がありませんでした"
+      : (wf.detail || "").includes("切られ") ? "受信機からウォーターフォールの送信を止められました"
+      : "受信機に断られました";
+    text = `この受信機のウォーターフォール枠${total != null ? `（全${total}枠）` : ""}に空きがないため、ウォーターフォールは表示できません（${why}）。`;
+  }
+  const users = slots.users != null && slots.users_max != null ? `受信機の利用者 ${slots.users}/${slots.users_max} 人。` : "";
+  const auto = total != null ? "空きが出たら自動で表示します（受信機への問い合わせは1分に1回まで）。" : "";
+  $("wf-unavailable-text").textContent = text;
+  $("wf-unavailable-note").textContent = `${users}${auto}ウォーターフォールを表示できる枠は受信機ごとに数が決まっていて（多くは8人中3枠）、ブラウザで聴いている人が先に使っています。`;
+  $("wf-unavailable").title = name;
+}
+
+// 表示範囲が変わったら（クリックで合わせた、広く・狭く など）、これまでの絵も新しい目盛りの位置へずらす・伸び縮みさせる。
+// しないと、過去の行が古い位置のまま残って目盛りと合わなくなる。
+const wfTmp = document.createElement("canvas");
+wfTmp.width = WF_W; wfTmp.height = WF_H;
+function remapHistory(oldView, newView) {
+  if (!oldView || !newView) return;
+  if (oldView.start_khz === newView.start_khz && oldView.span_khz === newView.span_khz) return;
+  const t = wfTmp.getContext("2d");
+  t.clearRect(0, 0, WF_W, WF_H);
+  t.drawImage(wfCanvas, 0, 0);
+  const dx = (oldView.start_khz - newView.start_khz) / newView.span_khz * WF_W;
+  const dw = oldView.span_khz / newView.span_khz * WF_W;
+  wfCtx.fillStyle = "#000";
+  wfCtx.fillRect(0, 0, WF_W, WF_H);
+  wfCtx.drawImage(wfTmp, 0, 0, WF_W, WF_H, dx, 0, dw, WF_H);
+  wfHold.fill(0); // 覚えていた信号の位置は古い目盛りのものなので捨てる
+}
+
+// クリックした近くの信号に合わせるため、画面の横1点ごとに「雑音より何dB強かったか」の最大値を少しの間覚えておく
+// （CWは断続するので、直近の1行だけでは信号が消えている瞬間がある）
+const HOLD_DECAY_DB = 0.5;   // 1行ごとに下げる量。毎秒十数行なので、数秒で消える
+const SNAP_PX = 6;           // クリック位置から左右これだけの範囲で信号を探す
+const SNAP_MIN_DB = 10;      // 雑音よりこれだけ強ければ信号とみなす
+const wfHold = new Float32Array(WF_W);
+
+// クリック位置の近くにある一番強い信号の周波数。なければ null
+function snapToSignal(px) {
+  let best = -1;
+  for (let x = Math.max(1, px - SNAP_PX); x <= Math.min(WF_W - 2, px + SNAP_PX); x++) {
+    if (wfHold[x] >= SNAP_MIN_DB && (best < 0 || wfHold[x] > wfHold[best])) best = x;
+  }
+  if (best < 0) return null;
+  // 両隣との強さから、1点より細かく山の頂上を求める（放物線の頂点）
+  const a = wfHold[best - 1], b = wfHold[best], c = wfHold[best + 1];
+  const den = a - 2 * b + c;
+  const off = den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den)) : 0;
+  const { start, span } = displayRange();
+  return start + (best + 0.5 + off) * span / WF_W;
+}
+
+// 1行を描く。values は 0..255（dBm+255）または dB の配列、範囲は start/span（kHz）
+function pushRow(levels, start_khz, span_khz, lo, hi) {
+  // 表示範囲に合わせて横方向を写像する（行の範囲と表示の範囲がずれていても正しい位置に描く）
+  const view = displayRange();
+  const d = wfRow.data;
+  const n = levels.length;
+  for (let x = 0; x < WF_W; x++) {
+    const f = view.start + (x + 0.5) * view.span / WF_W;
+    const i = Math.floor((f - start_khz) / span_khz * n);
+    let c = [0, 0, 0];
+    wfHold[x] = Math.max(wfHold[x] - HOLD_DECAY_DB, i >= 0 && i < n ? levels[i] - lo - 5 : 0);
+    if (i >= 0 && i < n) {
+      const t = Math.max(0, Math.min(1, (levels[i] - lo) / (hi - lo)));
+      c = COLORS[Math.round(t * 255)];
+    }
+    d[x * 4] = c[0]; d[x * 4 + 1] = c[1]; d[x * 4 + 2] = c[2]; d[x * 4 + 3] = 255;
+  }
+  wfCtx.drawImage(wfCanvas, 0, 0, WF_W, WF_H - 1, 0, 1, WF_W, WF_H - 1); // 下へ1行ずらす
+  wfCtx.putImageData(wfRow, 0, 0);
+}
+
+function percentile(arr, p) {
+  const a = Array.from(arr).sort((x, y) => x - y);
+  return a[Math.floor(a.length * p)];
+}
+
+function trackFloor(levels) {
+  const f = percentile(levels, 0.3);
+  wf.floor = wf.floor == null ? f : wf.floor * 0.9 + f * 0.1;
+  return wf.floor;
+}
+
+function drawWideRow(bins) {
+  const line = wf.line || { start_khz: wf.view.start_khz, span_khz: wf.view.span_khz };
+  const floor = trackFloor(bins);
+  pushRow(bins, line.start_khz, line.span_khz, floor - 5, floor + 45);
+}
+
+// 受信機に送っているダイヤル周波数。CWでは周波数＝信号の周波数で、ダイヤルはパスバンド中央（500 Hz）だけ下
+function carrierKhz() {
+  return current.carrier_khz ?? current.freq_khz;
+}
+
+// 聞いている周波数＝パスバンドの中央（USBならダイヤルの少し上、CWなら周波数そのもの）。ウォーターフォールの左右の中央にする。
+function listenCenterKhz() {
+  return carrierKhz() + (current.low_cut + current.high_cut) / 2000;
+}
+
+function displayRange() {
+  if (wf.view) return { start: wf.view.start_khz, span: wf.view.span_khz };
+  return { start: 0, span: 1 };
+}
+
+function niceStep(span) {
+  const target = span / 8;
+  const steps = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+  return steps.find((s) => s >= target) || 5000;
+}
+
+function drawScale() {
+  const W = scaleCanvas.width, H = scaleCanvas.height;
+  scaleCtx.fillStyle = "#111";
+  scaleCtx.fillRect(0, 0, W, H);
+  if (!current || !current.connected || wf.mode === "off") return;
+  const { start, span } = displayRange();
+  const step = niceStep(span);
+  const x = (f) => (f - start) / span * W;
+  // 受信中のパスバンド
+  const b = { lo: current.low_cut / 1000, hi: current.high_cut / 1000 };
+  scaleCtx.fillStyle = "#2f7de155";
+  const car = carrierKhz();
+  scaleCtx.fillRect(x(car + b.lo), 0, Math.max(2, x(car + b.hi) - x(car + b.lo)), H);
+  scaleCtx.fillStyle = "#ddd";
+  scaleCtx.strokeStyle = "#888";
+  scaleCtx.font = "11px system-ui";
+  scaleCtx.textAlign = "center";
+  const decimals = step < 0.1 ? 2 : step < 1 ? 1 : 0;
+  for (let f = Math.ceil(start / step) * step; f <= start + span; f += step) {
+    const px = x(f);
+    scaleCtx.beginPath(); scaleCtx.moveTo(px, H - 8); scaleCtx.lineTo(px, H); scaleCtx.stroke();
+    scaleCtx.fillText(f.toFixed(decimals), px, H - 11);
+  }
+  // 受信中の周波数
+  scaleCtx.fillStyle = "#ff5050";
+  const fx = x(current.freq_khz);
+  scaleCtx.beginPath(); scaleCtx.moveTo(fx - 5, 0); scaleCtx.lineTo(fx + 5, 0); scaleCtx.lineTo(fx, 8); scaleCtx.fill();
+}
+
+function freqAt(ev) {
+  const rect = wfCanvas.getBoundingClientRect();
+  const { start, span } = displayRange();
+  return start + (ev.clientX - rect.left) / rect.width * span;
+}
+
+// クリックした信号がパスバンドの中央に来るように合わせる。
+// クリック位置の近くに信号があればその頂上に合わせる（CWのパスバンドは400 Hzと狭く、クリックのずれで外れやすい）。
+// USB/LSBは周波数＝ダイヤルなので中央の分ずらす。CWは周波数＝信号の周波数なのでそのまま。
+function clickTune(ev) {
+  if (!current || !current.connected || wf.mode === "off") return;
+  const rect = wfCanvas.getBoundingClientRect();
+  const px = Math.floor((ev.clientX - rect.left) / rect.width * WF_W);
+  const f = (wf.mode === "wide" && snapToSignal(px)) || freqAt(ev);
+  const center = current.mode === "cw" ? 0 : (current.low_cut + current.high_cut) / 2000;
+  const dial = Math.round((f - center) * 100) / 100;
+  $("tune-freq").value = dial;
+  tune();
+}
+
+async function changeView(body) {
+  try {
+    const r = await api("PATCH", "/api/waterfall", body);
+    if (wf.mode !== "wide") { wf.view = r.view; drawScale(); }
+  } catch (e) { $("live-error").textContent = e.message; }
+}
+
+for (const el of [wfCanvas, scaleCanvas]) {
+  el.addEventListener("click", clickTune);
+  el.addEventListener("mousemove", (ev) => {
+    if (!current || !current.connected || wf.mode === "off") return;
+    const tip = $("wf-tip"), wrap = $("wf-wrap").getBoundingClientRect();
+    tip.textContent = `${freqAt(ev).toFixed(2)} kHz`;
+    tip.style.left = `${Math.min(ev.clientX - wrap.left + 10, wrap.width - 90)}px`;
+    tip.style.display = "block";
+  });
+  el.addEventListener("mouseleave", () => { $("wf-tip").style.display = "none"; });
+}
+$("wf-on").onchange = () => { syncWaterfall(); if (!$("wf-on").checked) drawScale(); };
+$("wf-zoom-in").onclick = () => wf.view && changeView({ zoom: Math.min(14, wf.view.zoom + 1) });
+$("wf-zoom-out").onclick = () => wf.view && changeView({ zoom: Math.max(0, wf.view.zoom - 1) });
+$("wf-center").onclick = () => current && changeView({ center_khz: listenCenterKhz() });
+$("wf-speed").onchange = () => changeView({ speed: $("wf-speed").value });
+$("wf-retry").onclick = async () => {
+  try { await api("POST", "/api/waterfall/retry"); } catch (e) { $("wf-unavailable-text").textContent = e.message; }
+};
+// タブを裏に回したら閉じて受信機の枠を手放し、戻ったら開き直す
+document.addEventListener("visibilitychange", syncWaterfall);
+
+$("search").onclick = search;
+$("starred-only").onchange = search;
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
+$("connect").onclick = connect;
+$("host").addEventListener("input", showServerError);
+$("port").addEventListener("input", showServerError);
+$("tune-freq").addEventListener("change", () => tune()); // Enter または欄から離れたとき
+$("tune-mode").addEventListener("change", () => tune());
+document.querySelectorAll("[data-step]").forEach((b) => {
+  b.onclick = () => {
+    const base = Number($("tune-freq").value) || (current && current.freq_khz);
+    if (!base) return;
+    $("tune-freq").value = Math.round((base + Number(b.dataset.step)) * 10) / 10;
+    scheduleTune();
+  };
+});
+$("volume").oninput = () => { if (gainNode) gainNode.gain.value = Number($("volume").value); };
+$("listen").onclick = listen;
+$("rec").onclick = () => action("POST", current && current.recording ? "/api/recordings/stop" : "/api/recordings");
+$("still-listening").onclick = stillListening;
+$("disconnect").onclick = () => action("DELETE", "/api/session");
+$("refresh-recordings").onclick = loadRecordings;
+
+setInterval(refresh, 2000);
+setInterval(tick, 1000);
+refresh();
+loadRecordings();
+search();
+showServerError();
+</script>
+</body>
+</html>
