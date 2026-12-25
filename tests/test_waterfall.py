@@ -5,9 +5,10 @@ import pytest
 from fakes import FakeClock, FakeStatus, SourceFactory, status, wait_until
 
 from internet_radio import waterfall as wfcalc
-from internet_radio.session import EndInfo, NoAudio, NotConnected, SessionManager
+from internet_radio.session import NO_DUP_DETAIL, EndInfo, NoAudio, NotConnected, SessionManager
 from internet_radio.sources.base import (
     InvalidTuning,
+    NoMultipleConnections,
     ReceiverUnreachable,
     TuneParams,
     WaterfallFrame,
@@ -294,7 +295,7 @@ async def test_full_waterfall_slots_are_not_tried(env):
     listener = await mgr.open_waterfall()
     event = await asyncio.wait_for(listener.queue.get(), 2)
     assert event["mode"] == "audio"  # pending を経ずにすぐ「表示できない」
-    assert event["slots"] == {"wf_total": 3, "wf_used": 3, "users": 4, "users_max": 8}
+    assert event["slots"] == {"auto_retry": True, "wf_total": 3, "wf_used": 3, "users": 4, "users_max": 8}
     assert "3枠すべて使用中" in event["detail"]
     assert len(factory.created) == 1  # 受信機に枠を取りに行っていない
     await mgr.shutdown()
@@ -345,3 +346,79 @@ async def test_manual_retry(env):
 def test_cw_listen_center_is_the_signal_frequency():
     # CW の周波数は信号そのもの。ウォーターフォールの中央もそこ
     assert wfcalc.listen_center_khz(TuneParams.build(7010, "cw")) == pytest.approx(7010)
+
+
+# ---------------------------------------------------------------- 今の接続への付け足し・複数接続の禁止
+
+
+async def test_attaches_waterfall_to_current_connection_when_channel_can(env):
+    # 今の枠（1番）がウォーターフォールを使える枠（0〜2番）なら、2本目の接続を開かずに付け足す
+    mgr, _, factory = env
+    await _start(mgr)
+    mgr.set_waterfall_slots(3)
+    src = factory.last
+    src.rx_chan = 1
+    src.busy_channels = frozenset({0, 1, 2})  # 自分の枠も数に入っているので「満室」に見えるが、付け足せる
+    listener, event = await open_wf(mgr)
+    assert event["mode"] == "wide"
+    assert len(factory.created) == 1 and src.attached == 1
+    src.feed_wf(b"\x80" * 1024)
+    assert isinstance(await asyncio.wait_for(listener.queue.get(), 2), WaterfallFrame)
+    await mgr.shutdown()
+
+
+async def test_attach_failure_is_not_retried_automatically(env):
+    mgr, clock, factory = env
+    await _start(mgr)
+    mgr.set_waterfall_slots(3)
+    src = factory.last
+    src.rx_chan = 0
+    src.busy_channels = frozenset({0})
+    src.attach_fail = WaterfallUnavailable("ウォーターフォールを付け足せませんでした（受信機の応答なし）")
+    listener, event = await open_wf(mgr)
+    assert event["mode"] == "audio" and "付け足せません" in event["detail"]
+    assert event["slots"]["auto_retry"] is False
+    clock.advance(minutes=2)
+    await asyncio.sleep(0.05)
+    assert len(factory.created) == 1  # 2本目の接続も開かない
+    src.attach_fail = None
+    mgr.retry_waterfall()  # 人が押せば付け足し直す
+    assert (await next_mode(listener))["mode"] == "wide"
+    await mgr.shutdown()
+
+
+async def test_no_multiple_connections_stops_trying(env):
+    # 2本目の接続を禁止している受信機（badp=5）には、自動で取りに行かない
+    mgr, clock, factory = env
+    await _start(mgr)
+    mgr.set_waterfall_slots(3)
+    factory.last.rx_chan = 5  # ウォーターフォールを使えない枠
+    factory.last.busy_channels = frozenset({5})
+    factory.wf_fail = NoMultipleConnections("この受信機は、同じIPアドレスからの複数の接続を禁止しています")
+    listener, event = await open_wf(mgr)
+    assert event["mode"] == "audio" and event["detail"] == NO_DUP_DETAIL
+    assert event["slots"]["auto_retry"] is False
+    tries = len(factory.created)
+    clock.advance(minutes=2)
+    await asyncio.sleep(0.05)
+    mgr.retry_waterfall()  # 押しても、断られるとわかっているので受信機には取りに行かない
+    await asyncio.sleep(0.05)
+    assert len(factory.created) == tries
+    assert mgr.status()["waterfall"]["detail"] == NO_DUP_DETAIL
+    await mgr.shutdown()
+
+
+async def test_release_on_no_dup_receiver_pauses_instead_of_swapping(env):
+    mgr, _, factory = env
+    await _start(mgr)
+    mgr.set_waterfall_slots(3)
+    src = factory.last
+    src.rx_chan = 1
+    listener, _ = await open_wf(mgr)
+    mgr._session.wf_no_dup = True
+    mgr.close_waterfall(listener)
+    await wait_until(lambda: mgr.status()["waterfall"]["mode"] == "off")
+    assert len(factory.created) == 1 and src.waterfall_stopped and not src.closed
+    listener, event = await open_wf(mgr)  # 開き直すと、止めてあったウォーターフォールを再開する
+    assert event["mode"] == "wide" and src.attached == 2 and len(factory.created) == 1
+    await mgr.shutdown()

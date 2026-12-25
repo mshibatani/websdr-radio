@@ -112,6 +112,12 @@ class ReceiverRefused(SourceError):
     code = "receiver_refused"
 
 
+class NoMultipleConnections(ReceiverRefused):
+    """受信機が同じIPアドレスからの2本目の接続を禁止している（KiwiSDR の no_dup_ip、badp=5）。"""
+
+    code = "no_multiple_connections"
+
+
 class ReceiverDown(SourceError):
     code = "receiver_down"
 

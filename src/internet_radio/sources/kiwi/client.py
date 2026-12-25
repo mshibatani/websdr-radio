@@ -49,6 +49,28 @@ class _KiwiConnect(connect):
         return super().process_redirect(exc)
 
 
+async def _close_ws(ws: ClientConnection, timeout: float = 3.0) -> None:
+    """WebSocket を閉じる。閉じ終わるまで、届いたデータを読み捨てる。
+
+    受信を止めた後も受信機は音声を送ってくるので、読まないでいると受け取り口が詰まり、
+    受信機からの「閉じる」の返事を受け取れずに時間切れまで待たされる。
+    """
+
+    async def drain() -> None:
+        with contextlib.suppress(Exception):
+            async for _ in ws:
+                pass
+
+    drainer = asyncio.create_task(drain())
+    try:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(ws.close(), timeout)
+    finally:
+        drainer.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await drainer
+
+
 _last_tstamp = 0
 
 
@@ -326,6 +348,36 @@ class KiwiClient:
         await self._send_wf(protocol.wf_speed(view.speed))
         return view
 
+    @property
+    def waterfall_paused(self) -> bool:
+        """止めてある（開いたままの）ウォーターフォールの接続があるか。"""
+        return self._wf_ws is not None and self._wf_paused and not self._closed
+
+    async def attach_waterfall(self, view: WaterfallView) -> WaterfallView:
+        """今の音声の接続にウォーターフォールを付け足す（KiwiSDR 公式画面と同じやり方）。
+
+        同じタイムスタンプで W/F を開くと、受信機は今の SND と一組として扱い、今の枠でウォーターフォールを送る。
+        2本目の接続を開かないので、同じIPからの複数の接続を禁止している受信機でも使える。
+        今の枠がウォーターフォールを使える番号（0〜wf_chans-1）のときだけ呼ぶこと。
+        失敗しても W/F は閉じない（閉じると受信機は対になった音声まで理由なしに切る）。止めたまま開いておく。
+        """
+        if self._closed:
+            raise WaterfallUnavailable("受信機に接続していません")
+        if self._wf_ws is None:
+            try:
+                await asyncio.wait_for(self._open_waterfall(), self.waterfall_timeout)
+            except (asyncio.TimeoutError, TimeoutError) as e:
+                self._wf_paused = True
+                raise WaterfallUnavailable(
+                    "ウォーターフォールを付け足せませんでした（受信機の応答なし）"
+                ) from e
+            except SourceError:
+                self._wf_paused = True
+                raise
+        self._wf_paused = False
+        await self._start_waterfall(view)
+        return self.waterfall or view
+
     async def stop_waterfall(self) -> None:
         """ウォーターフォールの受信だけを止める（音声は続ける）。
 
@@ -438,5 +490,4 @@ class KiwiClient:
                 await self._keepalive_task
         for ws in (self._wf_ws, self._ws):
             if ws is not None:
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(ws.close(), 3)
+                await _close_ws(ws)

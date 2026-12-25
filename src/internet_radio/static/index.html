@@ -742,8 +742,12 @@ function renderWfUnavailable() {
   const slots = wf.slots || {};
   const total = slots.wf_total, used = slots.wf_used;
   const name = current && current.receiver ? (current.receiver.name || current.receiver.host) : "この受信機";
+  const autoRetry = slots.auto_retry !== false;
   let text;
-  if (total != null && used != null && used >= total) {
+  if (!autoRetry && wf.detail) {
+    // 枠の空きとは関係のない理由（同じIPからの複数接続の禁止、付け足しの失敗など）は、そのまま出す
+    text = `${wf.detail}。ウォーターフォールは表示できません。`;
+  } else if (total != null && used != null && used >= total) {
     text = `この受信機が提供できるウォーターフォールの上限に達しています（ウォーターフォール枠 ${used}/${total} 使用中）。` +
       "ウォーターフォールは表示できません。";
   } else if (total != null && used != null) {
@@ -755,9 +759,12 @@ function renderWfUnavailable() {
     text = `この受信機のウォーターフォール枠${total != null ? `（全${total}枠）` : ""}に空きがないため、ウォーターフォールは表示できません（${why}）。`;
   }
   const users = slots.users != null && slots.users_max != null ? `受信機の利用者 ${slots.users}/${slots.users_max} 人。` : "";
-  const auto = total != null ? "空きが出たら自動で表示します（受信機への問い合わせは1分に1回まで）。" : "";
+  const auto = total != null && autoRetry ? "空きが出たら自動で表示します（受信機への問い合わせは1分に1回まで）。" : "";
+  const why = autoRetry
+    ? "ウォーターフォールを表示できる枠は受信機ごとに数が決まっていて（多くは8人中3枠）、ブラウザで聴いている人が先に使っています。"
+    : "自動では取りに行きません。";
   $("wf-unavailable-text").textContent = text;
-  $("wf-unavailable-note").textContent = `${users}${auto}ウォーターフォールを表示できる枠は受信機ごとに数が決まっていて（多くは8人中3枠）、ブラウザで聴いている人が先に使っています。`;
+  $("wf-unavailable-note").textContent = `${users}${auto}${why}`;
   $("wf-unavailable").title = name;
 }
 

@@ -69,6 +69,10 @@ class FakeSource:
         self.end_reason = None
         self.receiver_limit = None
         self.busy_channels = None
+        self.rx_chan = None  # 受信機が割り当てた枠の番号（None なら付け足しは使わない）
+        self.attach_fail: Exception | None = None
+        self.attached = 0  # 今の接続にウォーターフォールを付け足した回数
+        self.waterfall_paused = False
         self.acks = 0
         self.tune_gate: asyncio.Event | None = None
         self._queue: asyncio.Queue = asyncio.Queue()
@@ -90,9 +94,20 @@ class FakeSource:
         self.waterfall = view
         return view
 
+    async def attach_waterfall(self, view):
+        if self.attach_fail is not None:
+            raise self.attach_fail
+        self.attached += 1
+        self.waterfall_paused = False
+        self.has_waterfall = True
+        self.waterfall = view
+        self._wf_queue = asyncio.Queue()
+        return view
+
     async def stop_waterfall(self) -> None:
         self.waterfall_stopped = True
         self.has_waterfall = False
+        self.waterfall_paused = True
         self._wf_queue.put_nowait(None)
 
     async def waterfall_frames(self):
@@ -236,6 +251,11 @@ class FakeKiwiServer:
         self.rx_chan = 2
         self.smeter_dbm = lambda seq: -73.0  # 音声フレームごとのSメーター値（seq はフレーム番号）
         self.frame_interval = 0.01  # 音声フレームを送る間隔（実機は 512 サンプル ≒ 43 ミリ秒）
+        # 同じIPからの2本目の接続を禁止する（KiwiSDR の no_dup_ip）。同じタイムスタンプの組は1本とみなす
+        self.no_dup_ip = False
+        # 実機と同じく、対になった W/F が閉じられたら SND も切る
+        self.kick_pair = False
+        self._live: dict = {}  # conn -> タイムスタンプ
         self.limit = (1, 300)  # (rt, rn): 1=無操作時間, 2=24時間, 0=制限なし  # 空きがないとき何も返さずに待たせる受信機（実機で観測）
         self.wf_cal = wf_cal
         self.wf_received: list[str] = []
@@ -280,15 +300,26 @@ class FakeKiwiServer:
     def wf_sent(self, prefix: str) -> list[str]:
         return [m for m in self.wf_received if m.startswith(prefix)]
 
+    def _dup_ip(self, conn: ServerConnection) -> bool:
+        """別のタイムスタンプの接続がすでにあるか（同じIPからの2本目）。"""
+        ts = self._live.get(conn)
+        return any(t != ts for c, t in self._live.items() if c is not conn)
+
     async def _handler(self, conn: ServerConnection) -> None:
         self._conns.add(conn)
         self.paths.append(conn.request.path)
         self.headers.append(dict(conn.request.headers))
+        self._live[conn] = conn.request.path.split("/")[1]
         if conn.request.path.endswith("/W/F"):
             try:
                 await self._wf_handler(conn)
             finally:
                 self._conns.discard(conn)
+                ts = self._live.pop(conn, None)
+                if self.kick_pair:
+                    for c, t in list(self._live.items()):
+                        if t == ts:
+                            asyncio.create_task(c.close())  # 待たない（相手が読んでいないと閉じ終わるまで時間がかかる）
             return
         try:
             first = await conn.recv()
@@ -304,6 +335,9 @@ class FakeKiwiServer:
                 return
             if self.behavior == "silent":
                 await conn.wait_closed()  # 何も返さない
+                return
+            if self.no_dup_ip and self._dup_ip(conn):
+                await conn.send(b"MSG badp=5")
                 return
             if self.real_order:
                 await conn.send(f"MSG sample_rate={self.sample_rate}".encode())
@@ -336,6 +370,7 @@ class FakeKiwiServer:
             pass
         finally:
             self._conns.discard(conn)
+            self._live.pop(conn, None)
 
     async def _wf_handler(self, conn: ServerConnection) -> None:
         """W/F（ウォーターフォール）の偽物。空きがなければ too_busy を返す。"""
@@ -346,6 +381,9 @@ class FakeKiwiServer:
                 return
             if not self.wf_available:
                 await conn.send(b"MSG too_busy=8")
+                return
+            if self.no_dup_ip and self._dup_ip(conn):
+                await conn.send(b"MSG badp=5")
                 return
             await conn.send(
                 b"MSG wf_fft_size=1024 wf_fps=13 wf_fps_max=23 zoom_max=14 rx_chans=8 "

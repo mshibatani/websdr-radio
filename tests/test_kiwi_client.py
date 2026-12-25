@@ -7,6 +7,7 @@ from fakes import FakeKiwiServer, wait_until
 
 from internet_radio.sources.base import (
     InvalidTuning,
+    NoMultipleConnections,
     ReceiverAuthRequired,
     ReceiverBusy,
     ReceiverDown,
@@ -370,3 +371,48 @@ async def test_each_client_uses_its_own_tstamp():
     snd = {p.split("/")[1] for p in server.paths if p.endswith("/SND")}
     wf = {p.split("/")[1] for p in server.paths if p.endswith("/W/F")}
     assert len(snd) == 2 and wf <= snd and len(wf) == 1
+
+
+async def test_attach_waterfall_pairs_with_current_connection():
+    # 同じタイムスタンプで W/F を開き、今の音声の接続にウォーターフォールを付け足す。
+    # 2本目の接続を禁止している受信機でも断られない
+    async with FakeKiwiServer() as server:
+        server.no_dup_ip = True
+        client = KiwiClient("127.0.0.1", server.port, keepalive_interval=0.05)
+        await client.connect(PARAMS)
+        reader = asyncio.create_task(_collect(client, 10_000))  # 枠の番号は受信中の MSG で届く
+        await wait_until(lambda: client.rx_chan == 2)
+        assert not client.has_waterfall
+        view = await client.attach_waterfall(VIEW)
+        assert view == VIEW and client.has_waterfall
+        snd, wf = server.paths
+        assert snd.split("/")[1] == wf.split("/")[1] and wf.endswith("/W/F")
+        await wait_until(lambda: server.wf_frames_sent > 0)
+        reader.cancel()
+        await client.close()
+
+
+async def test_second_connection_is_refused_by_no_dup_receiver():
+    async with FakeKiwiServer() as server:
+        server.no_dup_ip = True
+        first = KiwiClient("127.0.0.1", server.port)
+        await first.connect(PARAMS)
+        second = KiwiClient("127.0.0.1", server.port, waterfall=VIEW)
+        with pytest.raises(NoMultipleConnections):
+            await second.connect(PARAMS)
+        await first.close()
+
+
+async def test_failed_attach_keeps_audio_alive():
+    # 付け足しが応答なしで失敗しても W/F を閉じない（閉じると受信機は音声まで切る）
+    async with FakeKiwiServer(wf_silent=True) as server:
+        server.kick_pair = True
+        client = KiwiClient("127.0.0.1", server.port, waterfall_timeout=0.2, keepalive_interval=0.05)
+        await client.connect(PARAMS)
+        with pytest.raises(WaterfallUnavailable):
+            await client.attach_waterfall(VIEW)
+        assert client.waterfall_paused
+        await asyncio.sleep(0.2)
+        frames = await _collect(client, 2)  # 音声は続いている
+        assert len(frames) == 2
+        await client.close()

@@ -17,6 +17,7 @@ from ..base import (
     ReceiverAuthRequired,
     ReceiverBusy,
     ReceiverDown,
+    NoMultipleConnections,
     ReceiverRefused,
     SourceError,
     TuneParams,
@@ -137,6 +138,8 @@ def error_for_msg(name: str, value: str | None) -> SourceError | None:
     if name == "badp" and value not in (None, "0"):
         if value == "1":
             return ReceiverAuthRequired("パスワードが必要な受信機か、パスワード不要の枠が満室です")
+        if value == "5":
+            return NoMultipleConnections("この受信機は、同じIPアドレスからの複数の接続を禁止しています")
         return ReceiverRefused(f"受信機に接続を拒否されました（badp={value}）")
     if name == "down":
         return ReceiverDown("受信機が停止中です")

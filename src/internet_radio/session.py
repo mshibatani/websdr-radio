@@ -25,6 +25,7 @@ from .sources.base import (
     AudioFrame,
     AudioSource,
     InvalidTuning,
+    NoMultipleConnections,
     ReceiverBusy,
     ReceiverDown,
     ReceiverUnreachable,
@@ -43,6 +44,11 @@ SourceFactory = Callable[..., AudioSource]
 # ウォーターフォールを最後の人が閉じてから、ウォーターフォール付きの枠を手放すまでの猶予（再読み込み対策）
 WATERFALL_RELEASE_GRACE = 10.0
 WATERFALL_RETRY_INTERVAL = timedelta(minutes=1)
+# 同じIPからの2本目の接続を禁止している受信機で、今の枠がウォーターフォールを使えない枠のとき
+NO_DUP_DETAIL = (
+    "この受信機は同じIPアドレスからの複数の接続を禁止しているため、"
+    "ウォーターフォールを使える枠に移れません（今の枠はウォーターフォールを使えない枠です）"
+)
 Clock = Callable[[], datetime]
 
 
@@ -171,6 +177,7 @@ class _Session:
     wf_release_task: asyncio.Task | None = None
     wf_chans: int | None = None  # この受信機のウォーターフォール枠の数（公開一覧から）
     wf_last_try: datetime | None = None  # 最後にウォーターフォール枠を取りに行った時刻
+    wf_no_dup: bool = False  # 受信機が同じIPからの2本目の接続を禁止している（badp=5 で断られた）
 
     def tasks(self) -> list[asyncio.Task]:
         return [
@@ -370,12 +377,28 @@ class SessionManager:
             return None
         return sum(1 for i in busy if i < session.wf_chans), session.wf_chans
 
+    def _can_attach(self, session: _Session) -> bool:
+        """今の接続にウォーターフォールを付け足せるか（今の枠がウォーターフォールを使える番号か）。"""
+        source = session.source
+        if not hasattr(source, "attach_waterfall"):
+            return False
+        if getattr(source, "waterfall_paused", False):
+            return True  # 止めてあるウォーターフォールを再開する
+        rx_chan = getattr(source, "rx_chan", None)
+        return session.wf_chans is not None and rx_chan is not None and rx_chan < session.wf_chans
+
     def _try_wide(self, session: _Session) -> None:
-        usage = self._wf_usage(session)
-        if usage is not None and usage[0] >= usage[1]:
-            # 空いていないとわかっているときは、受信機に枠を取りに行かない
-            self._set_wf_mode(session, "audio", f"ウォーターフォール枠が{usage[1]}枠すべて使用中です")
-            return
+        # 今の枠でウォーターフォールを使えるなら、使用中の枠の数は関係ない（自分の枠も数に入っている）
+        if not self._can_attach(session):
+            if session.wf_no_dup:
+                # 2本目の接続は断られるとわかっているので、受信機に取りに行かない
+                self._set_wf_mode(session, "audio", NO_DUP_DETAIL)
+                return
+            usage = self._wf_usage(session)
+            if usage is not None and usage[0] >= usage[1]:
+                # 空いていないとわかっているときは、受信機に枠を取りに行かない
+                self._set_wf_mode(session, "audio", f"ウォーターフォール枠が{usage[1]}枠すべて使用中です")
+                return
         session.wf_last_try = self._clock()
         # 枠の確保には数秒かかることがあるので、待っている間は pending を知らせる
         self._set_wf_mode(session, "pending", "ウォーターフォール付きの枠を確保しています")
@@ -451,10 +474,19 @@ class SessionManager:
             "listeners": len(session.wf_listeners),
         }
 
+    def _auto_retry(self, session: _Session) -> bool:
+        """枠に空きが出たら自動で取りに行くか。
+
+        2本目の接続を禁止している受信機には取りに行かない。今の枠に付け足せる場合は、
+        付け足しに失敗した理由が枠の空きとは関係ないので、自動では繰り返さない（「もう一度試す」は使える）。
+        """
+        return session.wf_chans is not None and not session.wf_no_dup and not self._can_attach(session)
+
     def _slots(self, session: _Session) -> dict:
         usage = self._wf_usage(session)
         busy = getattr(session.source, "busy_channels", None)
         return {
+            "auto_retry": self._auto_retry(session),
             "wf_total": session.wf_chans,
             "wf_used": usage[0] if usage else None,
             "users": len(busy) if busy is not None else session.users,
@@ -498,13 +530,20 @@ class SessionManager:
             if session.ended or session.wf_mode != "pending":
                 return
             view = session.wf_view or self._default_view(session)
+            if self._can_attach(session):
+                await self._attach_wide(session, view)
+                return
             new = self._source_factory(session.host, session.port, waterfall=view)
             try:
                 await new.connect(session.params)
             except SourceError as e:
                 await new.close()
                 log.info("ウォーターフォールを使えないため受信音から計算します: %s", e)
-                self._set_wf_mode(session, "audio", str(e))
+                detail = str(e)
+                if isinstance(e, NoMultipleConnections):
+                    session.wf_no_dup = True
+                    detail = NO_DUP_DETAIL
+                self._set_wf_mode(session, "audio", detail)
                 return
             if session.ended or session.wf_mode != "pending":
                 await new.close()
@@ -513,6 +552,34 @@ class SessionManager:
             session.wf_view = getattr(new, "waterfall", None) or view
             self._set_wf_mode(session, "wide")
             log.info("ウォーターフォール付きの枠に移りました")
+
+    async def _attach_wide(self, session: _Session, view: WaterfallView) -> None:
+        """今の接続にウォーターフォールを付け足す（2本目の接続を開かない）。"""
+        source = session.source
+        try:
+            view = await source.attach_waterfall(view)
+        except SourceError as e:
+            log.info("今の接続にウォーターフォールを付け足せませんでした: %s", e)
+            self._set_wf_mode(session, "audio", str(e))
+            return
+        if session.ended or session.wf_mode != "pending" or session.source is not source:
+            # 付け足している間に閉じられた。W/F は閉じずに止める（閉じると音声まで切られる）
+            with contextlib.suppress(Exception):
+                await source.stop_waterfall()
+            return
+        session.wf_view = view
+        session.wf_task = asyncio.create_task(self._wf_reader(session))
+        self._set_wf_mode(session, "wide")
+        log.info("今の接続にウォーターフォールを付け足しました（枠 %s）", getattr(source, "rx_chan", "?"))
+
+    async def _pause_wide(self, session: _Session) -> None:
+        """ウォーターフォールの受信だけ止め、今の枠を使い続ける（W/F の接続は閉じない）。"""
+        if session.wf_task is not None:
+            session.wf_task.cancel()
+            session.wf_task = None
+        with contextlib.suppress(Exception):
+            await session.source.stop_waterfall()
+        self._set_wf_mode(session, "off")
 
     async def _release_after_grace(self, session: _Session) -> None:
         await asyncio.sleep(self._waterfall_grace)
@@ -529,19 +596,21 @@ class SessionManager:
             if session.wf_mode != "wide":
                 self._set_wf_mode(session, "off")  # pending のまま閉じられた場合は確保を取りやめる
                 return
+            if session.wf_no_dup:
+                # 2本目の接続は断られるので、音声だけの枠には移らずにウォーターフォールの受信だけ止める
+                await self._pause_wide(session)
+                log.info("ウォーターフォールの受信を止めました（同じIPからの複数の接続を禁止している受信機）")
+                return
             new = self._source_factory(session.host, session.port, waterfall=None)
             try:
                 await new.connect(session.params)
             except SourceError as e:
                 await new.close()
+                if isinstance(e, NoMultipleConnections):
+                    session.wf_no_dup = True
                 # 枠を移れなかったときは、ウォーターフォールの受信だけ止めて今の枠を使い続ける
                 log.info("音声だけの枠に移れなかったため、ウォーターフォールの受信だけ止めます: %s", e)
-                if session.wf_task is not None:
-                    session.wf_task.cancel()
-                    session.wf_task = None
-                with contextlib.suppress(Exception):
-                    await session.source.stop_waterfall()
-                self._set_wf_mode(session, "off")
+                await self._pause_wide(session)
                 return
             if session.ended:
                 await new.close()
@@ -782,6 +851,8 @@ class SessionManager:
     def _retry_wide_when_free(self, session: _Session, now: datetime) -> None:
         """表示できなかったウォーターフォールの枠に空きが出たら、もう一度取りに行く（1分に1回まで）。"""
         if session.wf_mode != "audio" or not session.wf_listeners:
+            return
+        if not self._auto_retry(session):
             return
         usage = self._wf_usage(session)
         if usage is None or usage[0] >= usage[1]:
