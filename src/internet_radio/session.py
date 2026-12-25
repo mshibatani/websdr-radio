@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 from . import policy
 from . import waterfall as wfcalc
@@ -187,6 +187,22 @@ class _Session:
         ]
 
 
+class StreamObserver(Protocol):
+    """受信の流れを知らせる相手（解析プラグイン）。受け取るだけで、受信機は操作しない。"""
+
+    def on_start(self, params: TuneParams, sample_rate: float, label: str) -> None: ...
+
+    def on_tune(self, params: TuneParams, sample_rate: float) -> None: ...
+
+    def on_frame(self, frame: AudioFrame) -> None: ...
+
+    def on_gap(self) -> None: ...
+
+    def on_end(self, info: EndInfo) -> None: ...
+
+    def watchers(self) -> int: ...
+
+
 _RECORDING_NAME = re.compile(r"^[A-Za-z0-9._\-]+\.wav$")
 
 
@@ -211,6 +227,16 @@ class SessionManager:
         self._session: _Session | None = None
         self._last_end: EndInfo | None = None
         self._lock = asyncio.Lock()
+        self.observer: StreamObserver | None = None
+
+    def _notify(self, method: str, *args: object) -> None:
+        """解析プラグインに受信の流れを知らせる。そちらの不具合で受信を止めない。"""
+        if self.observer is None:
+            return
+        try:
+            getattr(self.observer, method)(*args)
+        except Exception:  # noqa: BLE001
+            log.exception("解析プラグインへの通知に失敗しました: %s", method)
 
     # ------------------------------------------------------------ 接続と切断
 
@@ -277,6 +303,7 @@ class SessionManager:
                 ring=RingBuffer(source.sample_rate),
             )
             self._session = session
+            self._notify("on_start", params, source.sample_rate, f"{host}:{port}")
             session.reader_task = asyncio.create_task(self._reader(session))
             session.watchdog_task = asyncio.create_task(self._watchdog(session))
             log.info(
@@ -337,6 +364,8 @@ class SessionManager:
         if session.ended:
             raise NotConnected("受信機に接続していません")
         session.params = params
+        if params != current:
+            self._notify("on_tune", params, session.source.sample_rate)
         self.touch()
         await self._follow_tuning(session)
         return self.status()
@@ -628,6 +657,7 @@ class SessionManager:
         ]
         # ここまで同期的に入れ替える（途中で _end が走っても新しい接続が閉じられるように）
         session.source = new
+        self._notify("on_gap")  # 入れ替えの間、音声が短く途切れる
         session.reader_task = asyncio.create_task(self._reader(session))
         session.wf_task = (
             asyncio.create_task(self._wf_reader(session))
@@ -827,6 +857,7 @@ class SessionManager:
                 self._finish_recording(session)
         for listener in session.listeners:
             listener.push(frame)  # 音声とSメーターの値を一緒に渡す（モールスに合わせて針を動かすため）
+        self._notify("on_frame", frame)
 
     async def _watchdog(self, session: _Session) -> None:
         while True:
@@ -838,7 +869,7 @@ class SessionManager:
             if policy.is_idle(
                 now,
                 session.last_activity,
-                len(session.listeners) + len(session.wf_listeners),
+                len(session.listeners) + len(session.wf_listeners) + self._watchers(),
                 session.recording is not None,
             ):
                 await self._end(session, EndReason.IDLE)
@@ -847,6 +878,10 @@ class SessionManager:
                 session.last_status_check = now
                 await self._recheck_status(session)
             self._retry_wide_when_free(session, now)
+
+    def _watchers(self) -> int:
+        """解析の結果を受け取っている人の数。解析が動いているだけでは数えない（居座らないため）。"""
+        return self.observer.watchers() if self.observer is not None else 0
 
     def _retry_wide_when_free(self, session: _Session, now: datetime) -> None:
         """表示できなかったウォーターフォールの枠に空きが出たら、もう一度取りに行く（1分に1回まで）。"""
@@ -886,6 +921,7 @@ class SessionManager:
             self._session = None
         info = EndInfo(reason, self._clock(), session.host, session.port, detail)
         self._last_end = info
+        self._notify("on_end", info)
         log.info("切断: %s:%d 理由=%s %s", session.host, session.port, reason.value, detail or "")
 
         current = asyncio.current_task()

@@ -1,0 +1,304 @@
+"""CW 解読プラグイン（plugins/cw）。合成信号だけで確かめる。"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from internet_radio.plugins import StreamInfo, load_plugins
+
+PLUGINS = Path(__file__).parent.parent / "plugins"
+FS = 12001.135  # 実際の受信機のように、ちょうど12000ではない値（X2）
+
+
+@pytest.fixture(scope="module")
+def cw():
+    plugin = load_plugins(PLUGINS)["cw"]
+    assert not isinstance(plugin, str), plugin
+    return sys.modules["internet_radio_plugins_cw"]
+
+
+def keyed(
+    codes,
+    wpm=20,
+    snr=12.0,
+    tone=500.0,
+    jitter=0.0,
+    seed=1,
+    lead=1.0,
+    tail=1.5,
+    squeeze=None,
+    fade=0.0,
+):
+    """符号の並び（空文字列は語の区切り）を音にする。snr は500 Hz幅の雑音に対する、キーを押している間の信号（dB）。"""
+    rng = np.random.default_rng(seed)
+    unit = 1.2 / wpm
+    vary = lambda n: n * unit * float(np.exp(rng.normal(0, jitter)))
+    t, marks = lead, []
+    for i, code in enumerate(codes):
+        if not code:
+            t += 4 * unit
+            continue
+        for sym in code:
+            d = vary(1 if sym == "." else 3)
+            marks.append((t, t + d))
+            t += d + vary(1)
+        t += vary((squeeze or {}).get(i, 3) - 1)
+    n = int((t + tail) * FS)
+    key = np.zeros(n)
+    for a, b in marks:
+        key[int(a * FS) : int(b * FS)] = 1
+    ramp = np.hanning(int(0.006 * FS))
+    key = np.convolve(key, ramp / ramp.sum(), "same")
+    key *= 10 ** (
+        -fade / 20 * (0.5 - 0.5 * np.cos(2 * np.pi * 0.3 * np.arange(n) / FS))
+    )
+    x = key * np.sin(2 * np.pi * tone * np.arange(n) / FS) * np.sqrt(2)
+    x += rng.normal(0, np.sqrt(10 ** (-snr / 10) * FS / 1000), n)
+    spectrum, f = np.fft.rfft(x), np.fft.rfftfreq(n, 1 / FS)
+    spectrum[(f < 300) | (f > 700)] = 0
+    x = np.fft.irfft(spectrum, n)
+    return (x / np.abs(x).max() * 12000).astype("<i2")
+
+
+def codes_of(cw, text, table="LATIN"):
+    reverse = {v: k for k, v in getattr(cw.script, table).items()}
+    return ["" if ch == " " else reverse[ch] for ch in text]
+
+
+def stream(mode="cw", low=300, high=700):
+    return StreamInfo(FS, 7010.0, 7009.5, mode, low, high)
+
+
+def play(cw, audio, choice="auto", info=None, chunk=512):
+    plugin = cw.create_plugin()
+    plugin.set_option("script", choice)
+    plugin.start(info or stream())
+    events = []
+    for i in range(0, len(audio), chunk):
+        events += plugin.feed(audio[i : i + chunk].tobytes(), -80.0)
+    return events + plugin.stop()
+
+
+def text_of(events):
+    return "".join(e["text"] for e in events if e["type"] == "text").strip()
+
+
+def error_rate(ref, hyp):
+    prev = list(range(len(hyp) + 1))
+    for i, c in enumerate(ref, 1):
+        cur = [i]
+        for j, h in enumerate(hyp, 1):
+            cur.append(min(prev[j] + 1, cur[-1] + 1, prev[j - 1] + (c != h)))
+        prev = cur
+    return prev[-1] / len(ref)
+
+
+QSO = "CQ CQ DE JA1ZZZ JA1ZZZ K JA1ZZZ DE 7K1QQQ GM UR RST 599 5NN NAME TARO QTH TOKYO HW? BK"
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        {"snr": 30},
+        {"snr": 6},
+        {"wpm": 12, "snr": 6},
+        {"wpm": 40, "snr": 12},
+        {"jitter": 0.12, "snr": 12},
+        {"tone": 620, "snr": 10},
+        {"snr": 0},  # 耳でも聞き取りにくい弱さ
+        {"snr": 3, "wpm": 35},
+        {"snr": 12, "fade": 15},  # 3秒ごとに 15 dB 弱まる
+    ],
+)
+def test_latin(cw, condition):
+    events = play(cw, keyed(codes_of(cw, QSO), **condition))
+    assert error_rate(QSO, text_of(events)) <= 0.05
+    wpm = [e["wpm"] for e in events if e["type"] == "status"][-1]
+    assert wpm == pytest.approx(condition.get("wpm", 20), rel=0.15)
+    tone = [e["tone_hz"] for e in events if e["type"] == "status"][-1]
+    assert tone == pytest.approx(condition.get("tone", 500), abs=5)
+
+
+@pytest.mark.parametrize("wpm, gap", [(12, 5), (15, 5), (18, 5)])
+def test_slow_with_wide_gaps(cw, wpm, gap):
+    """ゆっくりで文字の間が広くても、約半分の速度に読み違えない。"""
+    text = "ANY THEN SOUND MATTER TWO MEN SOON WORK TOWARD MONTH NOTE COMMON MOMENT"
+    codes = codes_of(cw, text)
+    wide = {i: gap for i in range(len(codes))}
+    audio = keyed(codes, wpm=wpm, snr=40, squeeze=wide)
+    assert (
+        error_rate(text.replace(" ", ""), text_of(play(cw, audio)).replace(" ", ""))
+        <= 0.02
+    )
+    decoder = cw.decoder.CwDecoder(FS, 300, 700, cw.script.Transcriber("latin").weights)
+    speeds = []
+    for i in range(0, len(audio), 512):
+        decoder.feed(audio[i : i + 512])
+        speeds.append(decoder.wpm)
+    settled = speeds[int(6 * FS / 512) :]
+    assert min(settled) > 0.7 * wpm
+
+
+def test_other_station_at_another_speed(cw):
+    """相手局の速度が大きく違っても、すぐに合わせる。"""
+    first, second = (
+        "TNX FER CALL UR RST 599 HW? K",
+        "GM TNX FB RPRT NAME TARO QTH TOKYO K",
+    )
+    audio = np.concatenate(
+        [
+            keyed(codes_of(cw, first), wpm=25, snr=15, tail=0.5),
+            keyed(codes_of(cw, second), wpm=12, snr=15, seed=2, lead=0.5),
+        ]
+    )
+    text = text_of(play(cw, audio))
+    assert error_rate(f"{first} {second}", text) <= 0.08
+
+
+WABUN = "コチラハ トウキョウ テ゛ス アリカ゛トウコ゛サ゛イマス テンキハ ハレ テ゛ス ト゛ウソ゛"
+
+
+def test_wabun_is_detected_and_reread(cw):
+    kana = WABUN.replace("キョ", "キヨ")
+    events = play(cw, keyed(codes_of(cw, kana, "WABUN"), snr=10))
+    text = text_of(events)
+    # C1: 出した文字は書き換えず、和文とわかったところで読み直しを付け足す
+    assert "〔和文〕" in text
+    assert "アリガトウゴザイマス テンキハ ハレ デス ドウゾ" in text
+    assert events[-1]["script"] == "wabun"
+
+
+def test_wabun_chosen_by_hand(cw):
+    events = play(
+        cw, keyed(codes_of(cw, "ハ゜ソコン カ゛キ", "WABUN"), snr=20), choice="wabun"
+    )
+    assert text_of(events) == "パソコン ガキ"
+
+
+def test_hore_and_rata_switch(cw):
+    t = cw.script.Transcriber()
+    codes = [
+        *codes_of(cw, "DE JA1ZZZ "),
+        cw.script.HORE,
+        *codes_of(cw, "カ゛", "WABUN"),
+        cw.script.RATA,
+        *codes_of(cw, "K"),
+    ]
+    assert (
+        "".join(t.add(c) for c in codes) + t.flush() == "DE JA1ZZZ 〔和文〕ガ〔欧文〕K"
+    )
+
+
+def test_latin_qso_is_not_taken_for_wabun(cw):
+    t = cw.script.Transcriber()
+    assert "〔" not in "".join(t.add(c) for c in codes_of(cw, " ".join([QSO] * 5)))
+
+
+def test_letters_run_together_are_split(cw):
+    # 表にない符号（..-.-.）は読まない。U と R を詰めて打っても2文字にする
+    codes = codes_of(cw, "TNX FER QSO UR RST 599")
+    at = codes.index("..-", 8)
+    unit, gap = 0.06, 1.8
+    audio = keyed(codes, snr=20, squeeze={at: gap}, wpm=1.2 / unit)
+    assert text_of(play(cw, audio)) == "TNX FER QSO UR RST 599"
+
+
+def test_voiced_mark_across_the_switch(cw):
+    # 切り替えの境目の濁点もまとめる
+    t = cw.script.Transcriber()
+    codes = codes_of(cw, "アリカ゛トウコ゛サ゛イマス ト゛ウソ゛", "WABUN")
+    text = "".join(t.add(c) for c in codes) + t.flush()
+    assert text.endswith("アリガトウゴザイマス ドウゾ")
+
+
+def test_wide_gap_before_a_voiced_mark(cw):
+    # 濁点の前が空いても、前の文字とまとめる（切り替えの前後とも）
+    codes = codes_of(cw, "アリカ゛トウコ゛サ゛イマス ト゛ウソ゛", "WABUN")
+    for choice in ("auto", "wabun"):
+        t = cw.script.Transcriber(choice)
+        text = "".join(t.add(c, 9.0 if c == ".." else 3.0) for c in codes) + t.flush()
+        assert text.endswith("アリガトウゴザイマス ドウゾ")
+
+
+def test_partner_on_another_tone(cw):
+    # 相手局は音程が少し違う。交代した直後の文字も読む
+    a = keyed(codes_of(cw, "CQ DE JA1ZZZ K"), snr=15, tone=480, tail=0.8)
+    b = keyed(codes_of(cw, "JA1ZZZ DE 7K1QQQ K"), snr=15, tone=510, lead=0.5, seed=2)
+    c = keyed(codes_of(cw, "R 7K1QQQ DE JA1ZZZ"), snr=15, tone=480, lead=0.5, seed=3)
+    text = text_of(play(cw, np.concatenate([a, b, c])))
+    assert text == "CQ DE JA1ZZZ K JA1ZZZ DE 7K1QQQ K R 7K1QQQ DE JA1ZZZ"
+
+
+def test_slow_speed(cw):
+    assert (
+        text_of(play(cw, keyed(codes_of(cw, "CQ DE JA1ZZZ K"), wpm=6, snr=10)))
+        == "CQ DE JA1ZZZ K"
+    )
+
+
+@pytest.mark.parametrize("seed", [4, 5, 6])
+def test_noise_makes_almost_no_text(cw, seed):
+    # C3: 雑音だけの1分で2文字まで
+    noise = keyed([], snr=0, seed=seed, lead=60)
+    assert len(text_of(play(cw, noise)).replace(" ", "")) <= 2
+
+
+def test_signal_after_long_noise(cw):
+    audio = keyed(codes_of(cw, QSO), snr=10, lead=50)
+    assert error_rate(QSO, text_of(play(cw, audio))) <= 0.1
+
+
+def test_chunk_size_does_not_matter(cw):
+    audio = keyed(codes_of(cw, "CQ DE JA1ZZZ K"), snr=15)
+    assert (
+        text_of(play(cw, audio, chunk=512))
+        == text_of(play(cw, audio, chunk=100_000))
+        == "CQ DE JA1ZZZ K"
+    )
+
+
+def test_end_in_the_middle_flushes(cw):
+    # X3: 受信が終わったら、待っている分を確定する
+    audio = keyed(codes_of(cw, "CQ DE JA1ZZZ"), snr=20, tail=0.05)
+    assert text_of(play(cw, audio)) == "CQ DE JA1ZZZ"
+
+
+def test_gap_and_restart(cw):
+    plugin = cw.create_plugin()
+    a = keyed(codes_of(cw, "CQ DE JA1ZZZ"), snr=20)
+    out = []
+    plugin.start(stream())
+    for _ in range(2):
+        out.append(text_of(plugin.feed(a.tobytes(), None) + plugin.gap()))
+    plugin.start(stream())
+    out.append(text_of(plugin.feed(a.tobytes(), None) + plugin.stop()))
+    assert out == ["CQ DE JA1ZZZ"] * 3
+    # ごく短い受信のあとの途切れ
+    assert plugin.feed(a[:500].tobytes(), None) + plugin.gap() == []
+
+
+def test_silence_and_lsb(cw):
+    assert text_of(play(cw, np.zeros(int(FS * 10), "<i2"))) == ""
+    audio = keyed(codes_of(cw, "CQ DE JA1ZZZ"), snr=20)
+    assert text_of(play(cw, audio, info=stream("lsb", -2700, -300))) == "CQ DE JA1ZZZ"
+
+
+def test_known_words_help_only_the_spaces(cw):
+    # 同じ長さの間（ふだんの1.3倍）でも、語が完成していれば区切り、途中なら区切らない
+    def text(*parts, gap):
+        t = cw.script.Transcriber("latin")
+        out = ""
+        for i, part in enumerate(parts):
+            for j, code in enumerate(codes_of(cw, part)):
+                out += t.add(code, None if i == j == 0 else gap if j == 0 else 3.4, 3.4)
+        return out
+
+    assert text("TNX", "FER", gap=4.4) == "TNX FER"
+    assert text("QT", "H", gap=5.5) == "QTH"
+    assert text("JA1ZZZ", "/3", gap=6.0) == "JA1ZZZ/3"
+    assert text("HW", "?", gap=6.0) == "HW?"
+    # 知らない語は、今までどおり間隔だけで決める。文字は変えない
+    assert text("TNZ", "FEB", gap=4.4) == "TNZFEB"
+    assert text("TNZ", "FEB", gap=6.0) == "TNZ FEB"

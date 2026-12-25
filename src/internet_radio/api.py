@@ -19,6 +19,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from . import policy
 from .config import Settings
 from .favorites import FavoriteStore, receiver_key
+from .plugins import InvalidOption, ModeNotSupported, PluginHost, PluginNotFound, load_plugins
 from .session import Conflict, EndInfo, Listener, NoAudio, NotConnected, SessionManager
 from .sources.base import MODES, SourceError, WaterfallFrame
 from .sources.kiwi.client import KiwiClient
@@ -78,6 +79,7 @@ def create_app(
     directory: DirectoryCache | None = None,
     status_fetcher: StatusFetcher | None = None,
     favorites: FavoriteStore | None = None,
+    plugins: PluginHost | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     http = httpx.AsyncClient(follow_redirects=True)
@@ -91,12 +93,15 @@ def create_app(
         status_fetcher=status_fetcher,
         recordings_dir=settings.recordings_dir,
     )
+    plugins = plugins or PluginHost(load_plugins(settings.plugins_dir), settings.data_dir)
+    manager.observer = plugins
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
         # 終了時は受信機との接続をきちんと閉じる
         await manager.shutdown()
+        await plugins.close()
         await http.aclose()
 
     app = FastAPI(title="internet-radio", lifespan=lifespan)
@@ -126,6 +131,18 @@ def create_app(
     @app.exception_handler(Conflict)
     async def on_conflict(_: Request, exc: Conflict):
         return JSONResponse({"detail": str(exc), "code": "conflict"}, status_code=409)
+
+    @app.exception_handler(PluginNotFound)
+    async def on_plugin_not_found(_: Request, exc: PluginNotFound):
+        return JSONResponse({"detail": str(exc), "code": "plugin_not_found"}, status_code=404)
+
+    @app.exception_handler(InvalidOption)
+    async def on_invalid_option(_: Request, exc: InvalidOption):
+        return JSONResponse({"detail": str(exc), "code": "invalid_option"}, status_code=422)
+
+    @app.exception_handler(ModeNotSupported)
+    async def on_mode_not_supported(_: Request, exc: ModeNotSupported):
+        return JSONResponse({"detail": str(exc), "code": "mode_not_supported"}, status_code=409)
 
     @app.exception_handler(NoAudio)
     async def on_no_audio(_: Request, exc: NoAudio):
@@ -333,6 +350,55 @@ def create_app(
                 with contextlib.suppress(Exception):
                     await ws.close()
 
+    # ------------------------------------------------------------ 解析プラグイン
+
+    @app.get("/api/plugins")
+    async def list_plugins():
+        return {"plugins": plugins.states()}
+
+    @app.patch("/api/plugins/{name}")
+    async def configure_plugin(name: str, req: PluginRequest):
+        return plugins.configure(name, req.enabled, req.save, req.options)
+
+    @app.get("/api/plugins/{name}/results")
+    async def plugin_results(
+        name: str, since: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000)
+    ):
+        return {"results": plugins.results(name, since, limit)}
+
+    @app.websocket("/api/plugins/{name}/events")
+    async def plugin_events(ws: WebSocket, name: str, since: int | None = None):
+        """解析の結果をリアルタイムに送る。since を付けると、それより後の結果から送る。"""
+        await ws.accept()
+        try:
+            if not manager.connected:
+                raise NotConnected("受信機に接続していません")
+            listener = plugins.add_listener(name, since)
+        except (NotConnected, PluginNotFound) as e:
+            await ws.send_json({"type": "error", "detail": str(e)})
+            await ws.close(code=4409 if isinstance(e, NotConnected) else 4404)
+            return
+        manager.touch()
+        watcher = asyncio.create_task(_watch_disconnect(ws, listener))
+        try:
+            while True:
+                item = await listener.queue.get()
+                if Listener.is_closed_marker(item):
+                    break
+                await ws.send_json(item)
+                if item["type"] == "end":
+                    await ws.close()
+                    break
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            watcher.cancel()
+            plugins.remove_listener(name, listener)
+            manager.touch()  # 最後の人が去った時点から無人の2分を数える
+            if ws.client_state == WebSocketState.CONNECTED:
+                with contextlib.suppress(Exception):
+                    await ws.close()
+
     # ------------------------------------------------------------ 録音
 
     @app.post("/api/recordings")
@@ -362,6 +428,12 @@ def create_app(
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
+
+
+class PluginRequest(BaseModel):
+    enabled: bool | None = None
+    save: bool | None = None
+    options: dict[str, str] | None = None
 
 
 class FavoriteRequest(BaseModel):

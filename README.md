@@ -16,6 +16,7 @@ AIからの操作やモールス解読など、後から作るアプリケーシ
 - ウォーターフォールを表示する。信号をクリックすると、その周波数に合わせる
 - 信号の位置（周波数・強さ・SN比）を API で取る
 - Sメーターを針式で表示する。モールスの断続に合わせて振れる
+- モールス（CW）を文字にする。欧文と和文に対応
 - 接続できた受信機に ⭐ を付けて覚えておく
 
 ## 必要なもの
@@ -49,6 +50,7 @@ IR_HOST=0.0.0.0 uv run python -m internet_radio
 | `IR_IDENT_USER` | （空＝匿名） | 受信機の利用者一覧に出る名前。コールサインなど。英数字と `/_.-` だけ、32文字まで |
 | `IR_RECORDINGS_DIR` | `recordings` | 録音の保存先 |
 | `IR_DATA_DIR` | `data` | ⭐の記録（`favorites.json`）とログ（`internet-radio.log`）の保存先 |
+| `IR_PLUGINS_DIR` | `plugins` | 解析プラグインの置き場所。中の Python をそのまま実行するので、信頼できるものだけを置くこと |
 | `IR_DIRECTORY_URL` | `http://rx.linkfanel.net/kiwisdr_com.js` | 公開受信機の一覧の取得元 |
 
 ## 画面の使い方
@@ -60,6 +62,17 @@ IR_HOST=0.0.0.0 uv run python -m internet_radio
    - CW モードの周波数は、**信号そのものの周波数**です。KiwiSDR 公式画面と同じで、信号は 500 Hz の音で聞こえます。
    - ウォーターフォールは「広く」「狭く」「中央へ」で表示範囲を変えます。受信機のウォーターフォール枠が埋まっているときは表示せず、理由と使用中の枠の数を出します。
    - 受信機の持ち主が無操作の時間制限を決めている場合は、残り1分で「まだ聴いています」ボタンが出ます。自分で押すと延長されます。
+
+### CW解読
+
+CW モードにすると、ウォーターフォールの下に解読した文字が約2秒遅れで流れます。USB / LSB ではスイッチを入れたときだけ動きます。
+
+- 欧文と和文を自動で見分けます。和文とわかると `〔和文〕` に続けて、直前の部分を読み直します。「文字」の欄でどちらかに決めておくこともできます。
+- 一番強い信号を1つだけ読みます。とても弱い信号や、打ち方の揺れが大きい信号は読み違えます。
+- 語の区切りは、`CQ` や `TNX` などのよく使う略語も手がかりにして決めます。変えるのは空白だけで、文字を推測で直すことはありません。
+- 「ファイルに保存」を入れると `data/cw/日付.txt` に残します。他の人の交信なので、公開しないでください。
+
+ほかの解析も、`plugins/<名前>/` に置けば起動時に読み込みます。作り方は `docs/specs/plugins-cw.md` にあります。
 
 ## 節度ルール（公開者に迷惑をかけないために）
 
@@ -98,6 +111,10 @@ FastAPI の自動ドキュメントが http://127.0.0.1:8000/docs にありま�
 | GET / PATCH | `/api/waterfall` | 表示の状態 / 変更 `{zoom?, center_khz?, speed?: "1hz"\|"med"\|"fast"}` |
 | POST | `/api/waterfall/retry` | ウォーターフォール枠をもう一度取りに行く |
 | GET | `/api/waterfall/peaks?min_snr_db=&limit=` | 今の信号の位置 |
+| GET | `/api/plugins` | 解析プラグインの一覧と状態 |
+| PATCH | `/api/plugins/{name}` | 今のモードでのオン・オフと、ファイルへの保存、プラグインごとの設定 `{enabled?, save?, options?}` |
+| GET | `/api/plugins/{name}/results?since=&limit=` | 解析の直近の結果 |
+| WS | `/api/plugins/{name}/events?since=` | 解析の結果をリアルタイムに受け取る |
 
 ### 例
 
@@ -149,10 +166,12 @@ src/internet_radio/
   waterfall.py       表示範囲の計算、信号の位置の検出
   audio.py           ADPCM の復号、リングバッファ、WAV
   favorites.py       ⭐の記録
+  plugins.py         解析プラグインの読み込みと実行
   config.py          環境変数からの設定
   sources/base.py    受信元の抽象（KiwiSDR 以外を後から足せるように）
   sources/kiwi/      KiwiSDR の接続・プロトコル・公開一覧
   static/index.html  ブラウザの画面
+plugins/cw/          CW（モールス）解読プラグイン
 tests/               偽の KiwiSDR サーバーを使ったテスト
 SPEC.md              仕様（要件番号 R1〜、エッジケース E1〜）
 ```

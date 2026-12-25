@@ -46,6 +46,11 @@
   #wf-canvas { height: 260px; background: #000; cursor: crosshair; }
   #wf-tip { position: absolute; top: 30px; pointer-events: none; background: #000c; color: #fff;
             font-size: .8rem; padding: 1px 5px; border-radius: 3px; white-space: nowrap; display: none; }
+  .plugin { border: 1px solid #8884; border-radius: 6px; padding: 8px 12px; margin: 10px 0; }
+  .plugin .row { margin: 0; }
+  .plugin-text { height: 8em; overflow: auto; margin-top: 6px; padding: 6px 8px; background: #8881; border-radius: 4px;
+    font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .plugin-text .head { color: var(--muted); font-size: .8rem; }
   #wf-mode { font-size: .85rem; color: var(--muted); }
 </style>
 </head>
@@ -122,6 +127,7 @@
     </div>
     <p class="note">信号をクリックするとその周波数に合わせます。ウォーターフォールは表示している間だけ受信機の枠を使い、
       閉じると（タブを裏に回したときも）手放します。受信機のウォーターフォール枠が埋まっているときは表示できません。</p>
+    <div id="plugins"></div>
     <dl class="status-grid">
       <dt>残り時間</dt><dd id="live-remaining"></dd>
       <dt>受信機の制限</dt><dd><span id="live-limit"></span>
@@ -558,6 +564,7 @@ function render(s) {
   }
   if (!s.connected) { stopListening(); closeWaterfall(); return; }
   syncWaterfall();
+  syncPlugins();
   if (s.waterfall && s.waterfall.slots) {
     wf.slots = s.waterfall.slots;
     if (wf.mode === "audio") renderWfUnavailable();
@@ -647,6 +654,98 @@ async function loadRecordings() {
   if (!recordings.length) cell(tbody.insertRow(), "まだ録音はありません。");
 }
 
+
+// ---------------------------------------------------------------- 解析プラグイン（CW解読など）
+// 結果を受け取っている間は「聴いている人」に数えられるので、ウォーターフォールと同じく、画面が見えている間だけつなぐ
+const plugins = [];
+const PLUGIN_TEXT_KEEP = 200; // 画面に残す区切り（周波数などの見出しごと）の数
+
+async function loadPlugins() {
+  const data = await api("GET", "/api/plugins").catch(() => ({ plugins: [] }));
+  for (const p of data.plugins) plugins.push(pluginPanel(p));
+  syncPlugins();
+}
+
+function pluginPanel(state) {
+  const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+  const p = { name: state.name, sock: null, lastId: 0, body: null };
+  p.on = el("input", { type: "checkbox" });
+  p.save = el("input", { type: "checkbox" });
+  p.title = el("span");
+  p.info = el("span", { className: "note" });
+  p.error = el("div", { className: "error" });
+  p.text = el("div", { className: "plugin-text" });
+  const clear = el("button", { textContent: "消す", onclick: () => { p.text.replaceChildren(); p.body = null; } });
+  const saveLabel = el("label", { title: "サーバーの data フォルダに保存します。他の人の交信が含まれるので公開しないでください" }, p.save, " ファイルに保存");
+  p.options = {};
+  const selects = Object.entries(state.options).map(([key, o]) => {
+    const sel = el("select", { title: o.title }, ...Object.entries(o.values).map(([value, textContent]) => el("option", { value, textContent })));
+    sel.onchange = () => change({ options: { [key]: sel.value } });
+    p.options[key] = sel;
+    return el("label", {}, `${o.title} `, sel);
+  });
+  $("plugins").append(el("div", { className: "plugin" },
+    el("div", { className: "row" }, el("label", {}, p.on, " ", p.title), ...selects, saveLabel, clear, p.info), p.error, p.text));
+  const change = async (body) => {
+    try { pluginState(p, await api("PATCH", `/api/plugins/${p.name}`, body)); } catch (e) { p.error.textContent = e.message; }
+  };
+  p.on.onchange = () => change({ enabled: p.on.checked });
+  p.save.onchange = () => change({ save: p.save.checked });
+  pluginState(p, state);
+  return p;
+}
+
+function pluginState(p, s) {
+  p.title.textContent = s.title;
+  p.on.checked = s.active;
+  p.on.disabled = !s.supported;
+  p.save.checked = s.save;
+  for (const [key, o] of Object.entries(s.options)) p.options[key].value = o.value;
+  p.error.textContent = [s.error, s.save_error].filter(Boolean).join("\n");
+  if (!s.active) p.info.textContent = s.supported || s.error ? "" : "今のモードでは使えません";
+}
+
+function pluginEvent(p, ev) {
+  if (ev.id) p.lastId = ev.id;
+  if (ev.type === "state") pluginState(p, ev);
+  else if (ev.type === "status") {
+    p.info.textContent = [
+      ev.wpm != null && `約 ${Math.round(ev.wpm)} WPM`, ev.tone_hz != null && `音の高さ ${Math.round(ev.tone_hz)} Hz`, ev.note,
+    ].filter(Boolean).join("、");
+  } else if (ev.type === "start") {
+    const at = new Date(ev.at).toLocaleTimeString("ja-JP");
+    pluginAppend(p, `${at} ${ev.receiver} ${ev.freq_khz} kHz ${ev.mode.toUpperCase()}`, "head");
+  } else if (ev.type === "text") pluginAppend(p, ev.text);
+}
+
+function pluginAppend(p, text, cls) {
+  const bottom = p.text.scrollTop + p.text.clientHeight >= p.text.scrollHeight - 8; // 上を読み返しているときは動かさない
+  if (cls || !p.body) {
+    const div = document.createElement("div");
+    if (cls) div.className = cls;
+    p.text.append(div);
+    p.body = cls ? null : div;
+    div.textContent = text;
+    while (p.text.childElementCount > PLUGIN_TEXT_KEEP) p.text.firstElementChild.remove();
+  } else p.body.append(text);
+  if (bottom) p.text.scrollTop = p.text.scrollHeight;
+}
+
+function syncPlugins() {
+  const want = !!(current && current.connected) && document.visibilityState === "visible";
+  for (const p of plugins) {
+    if (want && !p.sock) {
+      const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/plugins/${p.name}/events?since=${p.lastId}`);
+      sock.onmessage = (ev) => { if (p.sock === sock) pluginEvent(p, JSON.parse(ev.data)); };
+      sock.onclose = () => { if (p.sock === sock) p.sock = null; };
+      p.sock = sock;
+    } else if (!want && p.sock) {
+      const sock = p.sock;
+      p.sock = null;
+      sock.close();
+    }
+  }
+}
 
 // ---------------------------------------------------------------- ウォーターフォール
 const wf = {
@@ -943,7 +1042,7 @@ $("wf-retry").onclick = async () => {
   try { await api("POST", "/api/waterfall/retry"); } catch (e) { $("wf-unavailable-text").textContent = e.message; }
 };
 // タブを裏に回したら閉じて受信機の枠を手放し、戻ったら開き直す
-document.addEventListener("visibilitychange", syncWaterfall);
+document.addEventListener("visibilitychange", () => { syncWaterfall(); syncPlugins(); });
 
 $("search").onclick = search;
 $("starred-only").onchange = search;
@@ -972,6 +1071,7 @@ setInterval(refresh, 2000);
 setInterval(tick, 1000);
 refresh();
 loadRecordings();
+loadPlugins();
 search();
 showServerError();
 </script>
