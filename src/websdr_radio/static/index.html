@@ -756,13 +756,15 @@ function pluginEvent(p, ev) {
 }
 
 // 聞き取りにくかった文字ほど薄くする。sure は正しく読めた見込み（0〜1）、読んだ文字でなければ null
-const SURE_FULL = 0.97, SURE_FAINT = 0.4, FAINTEST = 0.3; // この見込み以上は普通の濃さ、この見込み以下は一番薄い
+const SURE_FULL = 0.97, SURE_FAINT = 0.4; // この見込み以上は普通の濃さ、この見込み以下は一番薄い
+const FAINTEST = 0.22, NEARLY = 0.68; // 一番薄い濃さと、普通の濃さのすぐ下。差がはっきり見えるように間を空ける
 function shaded([text, sure]) {
   if (sure == null || sure >= SURE_FULL) return text;
   const e = document.createElement("span");
   e.textContent = text;
   e.title = `正しく読めた見込み 約${Math.round(sure * 100)}%`;
-  e.style.opacity = (FAINTEST + (0.85 - FAINTEST) * Math.max(0, sure - SURE_FAINT) / (SURE_FULL - SURE_FAINT)).toFixed(2);
+  const x = Math.max(0, sure - SURE_FAINT) / (SURE_FULL - SURE_FAINT);
+  e.style.opacity = (FAINTEST + (NEARLY - FAINTEST) * x ** 1.5).toFixed(2);
   return e;
 }
 
