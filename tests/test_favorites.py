@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from internet_radio.favorites import FavoriteStore
+from websdr_radio.favorites import FavoriteStore
 
 
 def test_record_counts_and_persists(tmp_path):

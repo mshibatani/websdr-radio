@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_DIRECTORY_URL = "http://rx.linkfanel.net/kiwisdr_com.js"
-USER_AGENT = "internet-radio/0.1 (KiwiSDR listener)"
+USER_AGENT = "websdr-radio/0.1 (KiwiSDR listener)"
 
 _IDENT_ALLOWED = re.compile(r"[^A-Za-z0-9/_.\-]")
 

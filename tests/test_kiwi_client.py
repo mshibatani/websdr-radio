@@ -5,7 +5,7 @@ import socket
 import pytest
 from fakes import FakeKiwiServer, wait_until
 
-from internet_radio.sources.base import (
+from websdr_radio.sources.base import (
     InvalidTuning,
     NoMultipleConnections,
     ReceiverAuthRequired,
@@ -14,7 +14,7 @@ from internet_radio.sources.base import (
     ReceiverUnreachable,
     TuneParams,
 )
-from internet_radio.sources.kiwi.client import KiwiClient
+from websdr_radio.sources.kiwi.client import KiwiClient
 
 PARAMS = TuneParams.build(7074, "usb")
 
@@ -42,7 +42,7 @@ async def test_handshake_sends_expected_messages():
     assert server.sent("SET mod=") == ["SET mod=usb low_cut=300 high_cut=2700 freq=7074.000"]
     assert not server.sent("SET ident_user")  # R10: 既定は匿名
     assert client.sample_rate == pytest.approx(12001.135)
-    assert "internet-radio" in server.headers[0].get("user-agent", "")
+    assert "websdr-radio" in server.headers[0].get("user-agent", "")
     # R21: 送るのは接続設定と keepalive だけ
     allowed = ("SET auth", "SET AR OK", "SET compression", "SET mod", "SET agc",
                "SET squelch", "SET genattn", "SET gen", "SET keepalive")
@@ -187,7 +187,7 @@ async def test_tune_after_close_raises_source_error():
 
 # ---------------------------------------------------------------- ウォーターフォール
 
-from internet_radio.sources.base import WaterfallUnavailable, WaterfallView  # noqa: E402
+from websdr_radio.sources.base import WaterfallUnavailable, WaterfallView  # noqa: E402
 
 VIEW = WaterfallView(7, 7100.0, "med")
 
@@ -283,7 +283,7 @@ async def test_nonstandard_waterfall_compression_is_turned_off():
 
 
 async def test_unreadable_waterfall_is_given_up(monkeypatch):
-    monkeypatch.setattr("internet_radio.sources.kiwi.client.WF_MAX_UNREADABLE", 3)
+    monkeypatch.setattr("websdr_radio.sources.kiwi.client.WF_MAX_UNREADABLE", 3)
     async with FakeKiwiServer() as server:
         server.wf_odd, server.wf_plain_ok = True, False
         client = KiwiClient("127.0.0.1", server.port, waterfall=VIEW)

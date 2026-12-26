@@ -1,7 +1,7 @@
 import pytest
 from fakes import FakeClock
 
-from internet_radio.sources.kiwi.directory import (
+from websdr_radio.sources.kiwi.directory import (
     DirectoryCache,
     DirectoryUnavailable,
     filter_receivers,
@@ -139,7 +139,7 @@ def test_parse_status():
 
 
 def test_waterfall_slot_count_from_mode():
-    from internet_radio.sources.kiwi.directory import parse_listing
+    from websdr_radio.sources.kiwi.directory import parse_listing
     text = """var kiwisdr_com = [
  {"id":"a","name":"A","url":"http://a.example:8073","mode":"rx8.wf3"},
  {"id":"b","name":"B","url":"http://b.example:8073","mode":"rx4_wf4"},

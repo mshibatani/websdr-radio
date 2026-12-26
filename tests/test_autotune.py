@@ -9,13 +9,13 @@ import pytest
 from fakes import FakeStatus, SourceFactory, status, wait_until
 from fastapi.testclient import TestClient
 
-from internet_radio.api import create_app
-from internet_radio.config import Settings
-from internet_radio.plugins import MAX_PROBES, Heard, Spectrum, StreamInfo, load_plugins
-from internet_radio.session import SessionManager
-from internet_radio.sources.base import DEFAULT_PASSBANDS, WaterfallFrame
-from internet_radio.sources.kiwi.directory import DirectoryCache
-from internet_radio.waterfall import stack_frames
+from websdr_radio.api import create_app
+from websdr_radio.config import Settings
+from websdr_radio.plugins import MAX_PROBES, Heard, Spectrum, StreamInfo, load_plugins
+from websdr_radio.session import SessionManager
+from websdr_radio.sources.base import DEFAULT_PASSBANDS, WaterfallFrame
+from websdr_radio.sources.kiwi.directory import DirectoryCache
+from websdr_radio.waterfall import stack_frames
 
 PLUGINS = Path(__file__).parent.parent / "plugins"
 BINS, SPAN = 1024, 234.375
@@ -188,7 +188,7 @@ def test_scan_ignores_key_clicks_of_a_strong_station(plugin):
     levels = rng.normal(0, 1, (40, 213)) + 10
     levels[:, 100] = 60
     levels[:, [85, 116]] = 40  # 0.35 kHz 離れた、20 dB 弱い山
-    finder = sys.modules["internet_radio_plugins_autotune.finder"]
+    finder = sys.modules["websdr_radio_plugins_autotune.finder"]
     found = finder.find_signals(levels, 7000, 0.0234375, "cw", 300, 700)
     assert [s.tune_khz for s in found] == [pytest.approx(7002.36, abs=0.02)]
 

@@ -7,11 +7,11 @@ from fakes import FakeClock, FakeStatus, SourceFactory, status
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from internet_radio.api import create_app
-from internet_radio.config import Settings
-from internet_radio.session import SessionManager
-from internet_radio.sources.base import ReceiverAuthRequired, ReceiverUnreachable
-from internet_radio.sources.kiwi.directory import DirectoryCache
+from websdr_radio.api import create_app
+from websdr_radio.config import Settings
+from websdr_radio.session import SessionManager
+from websdr_radio.sources.base import ReceiverAuthRequired, ReceiverUnreachable
+from websdr_radio.sources.kiwi.directory import DirectoryCache
 
 LISTING = """var kiwisdr_com = [
  {"id":"a","status":"active","offline":"no","name":"Chiba SDR","loc":"Chiba, Japan",
@@ -285,7 +285,7 @@ def test_waterfall_websocket_requires_connection(ctx):
 
 
 def test_still_listening_endpoint(ctx):
-    from internet_radio.sources.base import ReceiverLimit
+    from websdr_radio.sources.base import ReceiverLimit
     client, mgr, factory, _, _ = ctx
     assert client.post("/api/session/still-listening").json()["code"] == "not_connected"
     client.post("/api/session", json=START)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>internet-radio</title>
+<title>websdr-radio</title>
 <style>
   :root { color-scheme: light dark; --muted: #888; --accent: #2f7de1; --warn: #d9822b; --bad: #d64545; }
   body { font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif; margin: 0 auto; max-width: 980px; padding: 16px; line-height: 1.5; }
@@ -55,7 +55,7 @@
 </style>
 </head>
 <body>
-<h1>internet-radio</h1>
+<h1>websdr-radio</h1>
 <p class="note">公開されている KiwiSDR 受信機を借りて聴く簡易UIです。受信機は個人が無料で公開しているものです。
 接続は全体で1本だけで、空き具合によって10〜60分で自動的に切断されます。誰も聴いていない状態が2分続いた場合も切断されます。</p>
 
@@ -466,7 +466,7 @@ async function connect() {
 }
 
 // 接続エラーは受信機（ホスト:ポート）ごとに覚えておき、選んでいる受信機の前回のエラーだけを表示する
-const ERRORS_KEY = "internet-radio.connect-errors";
+const ERRORS_KEY = "websdr-radio.connect-errors";
 const ERRORS_KEEP = 50;
 
 function serverKey() {

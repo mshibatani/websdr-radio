@@ -180,17 +180,17 @@
 - 25 WPM の局から12 WPM の局に代わっても、通しで誤り率8%以下。
 
 ## 関連する既存コード
-- `src/internet_radio/session.py` `_on_frame` — 音声とSメーター値がすべて通る。プラグインへの受け渡しはここに足す
-- `src/internet_radio/session.py` `start` / `tune` / `_swap_source` / `_end` — 開始・同調の変更・途切れ・終了の合図を出す場所
-- `src/internet_radio/session.py` `Listener` — 上限付きのキュー（古いものから捨てる）
-- `src/internet_radio/api.py` `/api/audio` — リアルタイム配信の書き方の手本
-- `src/internet_radio/config.py` — 環境変数からの設定
+- `src/websdr_radio/session.py` `_on_frame` — 音声とSメーター値がすべて通る。プラグインへの受け渡しはここに足す
+- `src/websdr_radio/session.py` `start` / `tune` / `_swap_source` / `_end` — 開始・同調の変更・途切れ・終了の合図を出す場所
+- `src/websdr_radio/session.py` `Listener` — 上限付きのキュー（古いものから捨てる）
+- `src/websdr_radio/api.py` `/api/audio` — リアルタイム配信の書き方の手本
+- `src/websdr_radio/config.py` — 環境変数からの設定
 - `tests/fakes.py` — 偽の受信元と偽受信機
 
 ## 設計方針
 
 ### プラグインの形
-`plugins/<name>/__init__.py` に、`src/internet_radio/plugins.py` の `Plugin` の形のものを返す `create_plugin()` を置く。
+`plugins/<name>/__init__.py` に、`src/websdr_radio/plugins.py` の `Plugin` の形のものを返す `create_plugin()` を置く。
 `start(stream)` → `feed(pcm, rssi_dbm)`・`gap()` の繰り返し → `stop()` が、すべて同じスレッドから順に呼ばれる。
 周波数・モードが変わると `stop()` → `start()` になる。
 `StreamInfo` は読み取り専用で、サンプルレート、周波数、ダイヤル周波数、モード、パスバンドだけを持つ（P3）。
@@ -210,7 +210,7 @@
 種類は `state`（スイッチなどの状態）、`start`（受信の区切り）、`text`（確定した文字）、`status`（推定速度など。履歴に残さない）、`gap`、`error`、`end`。
 
 ### ファイル
-- `src/internet_radio/plugins.py` — 読み込み、スレッド、受け渡し、保存
+- `src/websdr_radio/plugins.py` — 読み込み、スレッド、受け渡し、保存
 - `plugins/cw/` — CW 解読（サーバーに依存しない部品と、それをプラグインにする薄い層）
 - `tests/test_plugins.py`、`tests/test_cw.py`
 

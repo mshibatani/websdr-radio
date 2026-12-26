@@ -107,12 +107,12 @@
 - E12: ウォーターフォール付きの枠が空いていない受信機は、何も返さずに待たせることがある（実機で観測）→ 5秒で諦めて受信音からの表示に切り替える。待っている間は状態を「確保中」として画面に出し、他の操作を止めない。
 - E13: ウォーターフォールへの切り替え中に切断・周波数変更が来る → 切り替えを取り消すか、切り替え後の接続で同調し直す（どちらでも内部エラーにしない）。
 - E14: 接続していないときのウォーターフォール関連の操作 → 409。受信音がまだないときの信号位置の取得 → 409。
-- E15: KiwiSDR は対になったウォーターフォールの接続が閉じられると、音声の接続も理由を送らずに切る（rx_waterfall.cpp）→ ウォーターフォールを手放すときに音声だけの枠へ移れなかった場合でも、W/F の接続は閉じずに速度 0（送信停止）にして keepalive を続ける。理由の通知なしに切られたときは close コードを理由に含め、ログは data/internet-radio.log にも残す。
+- E15: KiwiSDR は対になったウォーターフォールの接続が閉じられると、音声の接続も理由を送らずに切る（rx_waterfall.cpp）→ ウォーターフォールを手放すときに音声だけの枠へ移れなかった場合でも、W/F の接続は閉じずに速度 0（送信停止）にして keepalive を続ける。理由の通知なしに切られたときは close コードを理由に含め、ログは data/websdr-radio.log にも残す。
 - E16: KiwiSDR は同じ IP・同じ URL タイムスタンプの SND と W/F を対にする。ウォーターフォール付きの枠に移るときは今の接続を開いたまま新しい接続を開くので、タイムスタンプが重なると新しい W/F が今の SND と対にされ、確保に失敗して W/F を閉じた瞬間に今の音声も理由なしで切られる → タイムスタンプは接続ごとにミリ秒で作り、必ず前より大きくする。
 - E17: 今の音声の枠がウォーターフォールを使える番号（0〜wf_chans-1）なら、2本目の接続を開かずに、同じタイムスタンプで W/F を開いて今の接続に付け足す（KiwiSDR 公式画面と同じ）。付け足しに失敗しても W/F は閉じず、止めたまま開いておく（閉じると音声まで切られる）。付け足しの失敗は枠の空きと関係がないので、自動では繰り返さない（「もう一度試す」は使える）。
 - E18: 同じIPからの2本目の接続を禁止している受信機（no_dup_ip。2本目は `badp=5` で断られる）→ そう覚えて、その接続の間は2本目の接続を開かない（ウォーターフォールの枠へ移らない、手放すときも音声だけの枠へ移らずに止める）。「この受信機は同じIPアドレスからの複数の接続を禁止しているため…」と表示し、自動では取りに行かない。
 - E19: 接続を閉じるときは、閉じ終わるまで届いたデータを読み捨てる（読まないと受け取り口が詰まり、受信機の返事を受け取れずに時間切れまで待たされる）。
-- E20: 圧縮したウォーターフォールの1行が標準の517バイトではない受信機がある（2026-12-26、kiwisdr.k1ra.us で512バイトを観測。形式は不明）→ そのまま解凍すると値がでたらめになり、画面が真っ白に見える。長さが違う行は捨て、圧縮なしで送るように1回だけ頼む（`SET wf_comp=0`）。それでも読めなければ送信を止めてもらい、理由を画面に出す。音声は続ける。
+- E20: 圧縮したウォーターフォールの1行が標準の517バイトではない受信機がある（2026-12-26、kiwisdr.k1ra.us で512バイトを観測。形式は不明）→ そのまま解凍すると値がでたらめになり、画面が真っ白に見える。長さが違う行は捨て、圧縮なしで送るように1回だけ頼む（`SET wf_comp=0`。同じ受信機で、正しい値が届くようになることを確認済み）。それでも読めなければ送信を止めてもらい、理由を画面に出す。音声は続ける。
 
 ## 決定事項
 - **言語**: Python 3.12 + FastAPI（uv で管理）。信号処理ライブラリが豊富で、後のモールス解読にも向く。
@@ -139,7 +139,7 @@
 ```
 pyproject.toml                 uv管理。依存: fastapi, uvicorn[standard], websockets, httpx
                                開発用: pytest, pytest-asyncio
-src/internet_radio/
+src/websdr_radio/
   config.py                    環境変数からの設定（IR_IDENT_USER, IR_HOST, IR_PORT, IR_RECORDINGS_DIR など）
   policy.py                    節度ルールの純粋関数（R13〜R15の上限計算、無人判定）。時刻は引数で受ける
   audio.py                     リングバッファ、WAV書き出し、ADPCMデコーダ
@@ -152,7 +152,7 @@ src/internet_radio/
   session.py                   SessionManager: 接続1本の管理、聴取者への配信、録音、
                                監視タスク（時間上限・無人判定・1分ごとの/status確認）、切断理由
   api.py                       FastAPIのルート定義、静的ファイルの配信
-  __main__.py                  `uv run python -m internet_radio` で起動
+  __main__.py                  `uv run python -m websdr_radio` で起動
   static/index.html            簡易UI（WebAudioでPCMを再生）
 tests/
   fake_kiwi.py                 偽のKiwiSDRサーバー（WebSocket + /status）
@@ -198,7 +198,7 @@ tests/
 ## 完了の定義
 - `uv run pytest` がすべて通る（実ネットワークには接続しない。偽のKiwiSDRサーバーを使う）。
 - テストで確認すること: R13〜R17の時間上限・縮小・無人切断、R11の切替、R12とE1の満室拒否、R19の再接続しないこと、R2のキャッシュ、R22〜R24の音声配信・WAV・録音、E2〜E11。
-- 手動確認: `uv run python -m internet_radio` で起動し、ブラウザで国内の公開KiwiSDR（空き2枠以上）に数分つないで音声が聴けること、周波数を変えられること、切断できること。
+- 手動確認: `uv run python -m websdr_radio` で起動し、ブラウザで国内の公開KiwiSDR（空き2枠以上）に数分つないで音声が聴けること、周波数を変えられること、切断できること。
 
 ## 実装結果
 
@@ -223,8 +223,8 @@ tests/
 
 ### 変更したファイル（すべて新規）
 - `pyproject.toml`, `.python-version`, `.gitignore`
-- `src/internet_radio/`: `config.py`, `policy.py`, `audio.py`, `session.py`, `api.py`, `__main__.py`, `static/index.html`
-- `src/internet_radio/sources/`: `base.py`, `kiwi/protocol.py`, `kiwi/client.py`, `kiwi/directory.py`
+- `src/websdr_radio/`: `config.py`, `policy.py`, `audio.py`, `session.py`, `api.py`, `__main__.py`, `static/index.html`
+- `src/websdr_radio/sources/`: `base.py`, `kiwi/protocol.py`, `kiwi/client.py`, `kiwi/directory.py`
 - `tests/`: `fakes.py`, `test_policy.py`, `test_audio.py`, `test_protocol.py`, `test_directory.py`, `test_kiwi_client.py`, `test_session.py`, `test_api.py`
 
 ### ウォーターフォールの追加（2026-12-24）

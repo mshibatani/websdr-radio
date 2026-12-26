@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from internet_radio.plugins import StreamInfo, load_plugins
+from websdr_radio.plugins import StreamInfo, load_plugins
 
 PLUGINS = Path(__file__).parent.parent / "plugins"
 FS = 12001.135  # 実際の受信機のように、ちょうど12000ではない値（X2）
@@ -16,7 +16,7 @@ FS = 12001.135  # 実際の受信機のように、ちょうど12000ではない
 def cw():
     plugin = load_plugins(PLUGINS)["cw"]
     assert not isinstance(plugin, str), plugin
-    return sys.modules["internet_radio_plugins_cw"]
+    return sys.modules["websdr_radio_plugins_cw"]
 
 
 def keyed(

@@ -5,7 +5,7 @@ import wave
 import pytest
 from fakes import FakeClock, FakeStatus, SourceFactory, status, wait_until
 
-from internet_radio.session import (
+from websdr_radio.session import (
     Conflict,
     EndInfo,
     EndReason,
@@ -13,7 +13,7 @@ from internet_radio.session import (
     NotConnected,
     SessionManager,
 )
-from internet_radio.sources.base import (
+from websdr_radio.sources.base import (
     InvalidTuning,
     ReceiverAuthRequired,
     ReceiverBusy,
@@ -433,7 +433,7 @@ async def test_shutdown_records_reason(env):
 
 
 async def test_status_shows_receiver_limit_and_ack(env):
-    from internet_radio.sources.base import ReceiverLimit
+    from websdr_radio.sources.base import ReceiverLimit
     mgr, _, factory, _ = env
     await _start(mgr)
     assert mgr.status()["receiver_limit"] is None
@@ -444,8 +444,8 @@ async def test_status_shows_receiver_limit_and_ack(env):
 
 
 async def test_24h_limit_cannot_be_extended(env):
-    from internet_radio.sources.base import ReceiverLimit
-    from internet_radio.session import Conflict
+    from websdr_radio.sources.base import ReceiverLimit
+    from websdr_radio.session import Conflict
     mgr, _, factory, _ = env
     await _start(mgr)
     factory.last.receiver_limit = ReceiverLimit("24h", 50)

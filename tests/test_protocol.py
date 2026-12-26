@@ -2,7 +2,7 @@ import struct
 
 import pytest
 
-from internet_radio.sources.base import (
+from websdr_radio.sources.base import (
     InvalidTuning,
     ReceiverAuthRequired,
     ReceiverBusy,
@@ -10,7 +10,7 @@ from internet_radio.sources.base import (
     ReceiverRefused,
     TuneParams,
 )
-from internet_radio.sources.kiwi import protocol
+from websdr_radio.sources.kiwi import protocol
 
 
 def test_tune_params_defaults_and_validation():
@@ -72,7 +72,7 @@ def test_error_for_msg():
 
 
 def test_parse_user_limit_picks_own_channel():
-    from internet_radio.sources.kiwi.protocol import parse_user_limit
+    from websdr_radio.sources.kiwi.protocol import parse_user_limit
     users = '[{"i":0,"rt":2,"rn":100},{"i":1,"rt":1,"rn":250,"n":"a%22b"},{"i":2}]'
     limit = parse_user_limit(users, 1)
     assert (limit.kind, limit.remaining_seconds) == ("inactivity", 250)
@@ -84,7 +84,7 @@ def test_parse_user_limit_picks_own_channel():
 
 
 def test_parse_busy_channels():
-    from internet_radio.sources.kiwi.protocol import parse_busy_channels
+    from websdr_radio.sources.kiwi.protocol import parse_busy_channels
     assert parse_busy_channels('[{"i":0,"n":"a"},{"i":1},{"i":2,"f":7074000}]') == frozenset({0, 2})
     assert parse_busy_channels("broken") is None
 

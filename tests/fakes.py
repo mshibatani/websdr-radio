@@ -10,9 +10,9 @@ from datetime import datetime, timedelta, timezone
 
 from websockets.asyncio.server import ServerConnection, serve
 
-from internet_radio.audio import INDEX_ADJUST, STEP_SIZES
-from internet_radio.sources.base import AudioFrame, TuneParams
-from internet_radio.sources.kiwi.directory import ReceiverStatus
+from websdr_radio.audio import INDEX_ADJUST, STEP_SIZES
+from websdr_radio.sources.base import AudioFrame, TuneParams
+from websdr_radio.sources.kiwi.directory import ReceiverStatus
 
 
 class FakeClock:
@@ -118,7 +118,7 @@ class FakeSource:
             yield item
 
     def feed_wf(self, bins: bytes, start_khz: float = 7000.0, span_khz: float = 234.375) -> None:
-        from internet_radio.sources.base import WaterfallFrame
+        from websdr_radio.sources.base import WaterfallFrame
         self._wf_queue.put_nowait(WaterfallFrame(start_khz, span_khz, bins))
 
     def drop_wf(self) -> None:

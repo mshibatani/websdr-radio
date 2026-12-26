@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Generator
 
-from internet_radio.plugins import Heard, Probe
+from websdr_radio.plugins import Heard, Probe
 
 from .finder import Signal, audio_levels, find_signals, next_signal
 

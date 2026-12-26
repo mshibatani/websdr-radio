@@ -4,7 +4,7 @@ import wave
 
 from fakes import adpcm_encode, sine
 
-from internet_radio.audio import (
+from websdr_radio.audio import (
     ImaAdpcmDecoder,
     RingBuffer,
     WavRecorder,

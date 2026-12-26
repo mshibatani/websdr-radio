@@ -178,7 +178,7 @@ def load_plugins(directory: Path) -> dict[str, Plugin | str]:
         init = folder / "__init__.py"
         if not init.is_file() or not _NAME.match(folder.name):
             continue
-        module_name = f"internet_radio_plugins_{folder.name.replace('-', '_')}"
+        module_name = f"websdr_radio_plugins_{folder.name.replace('-', '_')}"
         # 前に読み込んだものが残っていると、分割したファイルだけ古いままになる
         for old in [m for m in sys.modules if m == module_name or m.startswith(module_name + ".")]:
             del sys.modules[old]

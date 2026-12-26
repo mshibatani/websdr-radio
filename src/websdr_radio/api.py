@@ -111,7 +111,7 @@ def create_app(
         await plugins.close()
         await http.aclose()
 
-    app = FastAPI(title="internet-radio", lifespan=lifespan)
+    app = FastAPI(title="websdr-radio", lifespan=lifespan)
     app.state.manager = manager
     app.state.directory = directory
     app.state.favorites = favorites

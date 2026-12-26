@@ -1,4 +1,4 @@
-# internet-radio
+# websdr-radio
 
 インターネットに公開されているアマチュア無線受信機（[KiwiSDR](http://kiwisdr.com/)）の音声を、
 **APIで操作できるインターネットラジオ**です。ブラウザで聴くための簡単な画面も付いています。
@@ -29,7 +29,7 @@ AIからの操作やモールス解読など、後から作るアプリケーシ
 
 ```sh
 uv sync
-uv run python -m internet_radio
+uv run python -m websdr_radio
 ```
 
 ブラウザで http://127.0.0.1:8000/ を開きます。
@@ -37,7 +37,7 @@ uv run python -m internet_radio
 同じ家のネットワークにある別の端末（iPhone など）から使うときは、すべてのアドレスで待ち受けます。
 
 ```sh
-IR_HOST=0.0.0.0 uv run python -m internet_radio
+IR_HOST=0.0.0.0 uv run python -m websdr_radio
 ```
 
 > **認証はありません。** 家のネットワークの中だけで使ってください。インターネットに公開しないでください。
@@ -50,7 +50,7 @@ IR_HOST=0.0.0.0 uv run python -m internet_radio
 | `IR_PORT` | `8000` | 待ち受けるポート |
 | `IR_IDENT_USER` | （空＝匿名） | 受信機の利用者一覧に出る名前。コールサインなど。英数字と `/_.-` だけ、32文字まで |
 | `IR_RECORDINGS_DIR` | `recordings` | 録音の保存先 |
-| `IR_DATA_DIR` | `data` | ⭐の記録（`favorites.json`）とログ（`internet-radio.log`）の保存先 |
+| `IR_DATA_DIR` | `data` | ⭐の記録（`favorites.json`）とログ（`websdr-radio.log`）の保存先 |
 | `IR_PLUGINS_DIR` | `plugins` | 解析プラグインの置き場所。中の Python をそのまま実行するので、信頼できるものだけを置くこと |
 | `IR_DIRECTORY_URL` | `http://rx.linkfanel.net/kiwisdr_com.js` | 公開受信機の一覧の取得元 |
 
@@ -169,8 +169,8 @@ curl -X DELETE http://127.0.0.1:8000/api/session
 ## 構成
 
 ```
-src/internet_radio/
-  __main__.py        起動（ログは data/internet-radio.log にも残す）
+src/websdr_radio/
+  __main__.py        起動（ログは data/websdr-radio.log にも残す）
   api.py             REST / WebSocket API
   session.py         接続の管理（時間上限・無人切断・ウォーターフォールの枠の確保と手放し）
   policy.py          節度ルール（純粋関数）

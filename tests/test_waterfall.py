@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 from fakes import FakeClock, FakeStatus, SourceFactory, status, wait_until
 
-from internet_radio import waterfall as wfcalc
-from internet_radio.session import NO_DUP_DETAIL, EndInfo, NoAudio, NotConnected, SessionManager
-from internet_radio.sources.base import (
+from websdr_radio import waterfall as wfcalc
+from websdr_radio.session import NO_DUP_DETAIL, EndInfo, NoAudio, NotConnected, SessionManager
+from websdr_radio.sources.base import (
     InvalidTuning,
     NoMultipleConnections,
     ReceiverUnreachable,

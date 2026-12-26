@@ -1,4 +1,4 @@
-"""`uv run python -m internet_radio` で起動する。"""
+"""`uv run python -m websdr_radio` で起動する。"""
 
 import logging
 from logging.handlers import RotatingFileHandler
@@ -11,10 +11,10 @@ from .config import Settings
 
 def main() -> None:
     settings = Settings.from_env()
-    # 切断の原因を後から調べられるように、画面に出すログをファイルにも残す（data/internet-radio.log、1MB×3世代）
+    # 切断の原因を後から調べられるように、画面に出すログをファイルにも残す（data/websdr-radio.log、1MB×3世代）
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     file_handler = RotatingFileHandler(
-        settings.data_dir / "internet-radio.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+        settings.data_dir / "websdr-radio.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
     )
     logging.basicConfig(
         level=logging.INFO,

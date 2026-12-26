@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from internet_radio import policy
+from websdr_radio import policy
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

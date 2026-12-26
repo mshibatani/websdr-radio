@@ -1,5 +1,5 @@
 [project]
-name = "internet-radio"
+name = "websdr-radio"
 version = "0.1.0"
 description = "公開KiwiSDR受信機をAPIで操作するアマチュア無線インターネットラジオ基盤"
 requires-python = ">=3.12"
@@ -24,7 +24,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/internet_radio"]
+packages = ["src/websdr_radio"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

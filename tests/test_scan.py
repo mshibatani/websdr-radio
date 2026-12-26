@@ -5,10 +5,10 @@ import asyncio
 import pytest
 from fakes import FakeClock, FakeStatus, SourceFactory, status, wait_until
 
-from internet_radio import plugins as pl
-from internet_radio import session as ses
-from internet_radio.plugins import PluginHost, Probe
-from internet_radio.session import Conflict, NotConnected, SessionManager
+from websdr_radio import plugins as pl
+from websdr_radio import session as ses
+from websdr_radio.plugins import PluginHost, Probe
+from websdr_radio.session import Conflict, NotConnected, SessionManager
 
 SECOND = b"\x01\x00" * 12000
 

@@ -6,18 +6,18 @@ import pytest
 from fakes import FakeClock, FakeStatus, SourceFactory, status, wait_until
 from fastapi.testclient import TestClient
 
-from internet_radio import plugins as pl
-from internet_radio.api import create_app
-from internet_radio.config import Settings
-from internet_radio.plugins import (
+from websdr_radio import plugins as pl
+from websdr_radio.api import create_app
+from websdr_radio.config import Settings
+from websdr_radio.plugins import (
     InvalidOption,
     ModeNotSupported,
     PluginFailed,
     PluginHost,
     load_plugins,
 )
-from internet_radio.session import Conflict, NotConnected, SessionManager
-from internet_radio.sources.kiwi.directory import DirectoryCache
+from websdr_radio.session import Conflict, NotConnected, SessionManager
+from websdr_radio.sources.kiwi.directory import DirectoryCache
 
 PCM = b"\x01\x00" * 512
 
