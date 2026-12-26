@@ -813,7 +813,7 @@ function setWfMode(msg) {
   wf.mode = msg.mode;
   wf.view = msg.view;
   // 表示範囲だけの変更なら、届いている行の範囲（line）はそのまま使う（次の line で新しい範囲に切り替わる）
-  if (!sameMode) wf.line = null;
+  if (!sameMode) wf.line = wf.floor = null; // 色の基準も、受信機が変われば取り直す
   $("wf-speed").value = msg.view.speed;
   wf.detail = msg.detail;
   if (msg.slots) wf.slots = msg.slots;

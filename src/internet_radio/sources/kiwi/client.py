@@ -34,6 +34,9 @@ from . import protocol
 
 log = logging.getLogger(__name__)
 
+# 圧縮なしで送るように頼んだ後、読めない行がこれだけ続いたら諦める（毎秒23回で約2秒）
+WF_MAX_UNREADABLE = 46
+
 
 class _KiwiConnect(connect):
     """KiwiSDR のプロキシ（*.proxy.kiwisdr.com）は http:// のアドレスへ転送してくるので、
@@ -124,6 +127,8 @@ class KiwiClient:
         self._ws: ClientConnection | None = None
         self._wf_ws: ClientConnection | None = None
         self._wf_paused = False
+        self._wf_plain = False  # 圧縮なしで送るように頼んだか
+        self._wf_unreadable = 0  # 読めない行が続いた数
         self._keepalive_task: asyncio.Task | None = None
         self._decoder = ImaAdpcmDecoder()
         self._closed = False
@@ -375,6 +380,7 @@ class KiwiClient:
                 self._wf_paused = True
                 raise
         self._wf_paused = False
+        self._wf_plain, self._wf_unreadable = False, 0
         await self._start_waterfall(view)
         return self.waterfall or view
 
@@ -390,6 +396,28 @@ class KiwiClient:
         self._wf_paused = True
         with contextlib.suppress(Exception):
             await self._send_to(self._wf_ws, protocol.WF_SPEED_OFF)
+
+    async def _readable(self, wf: protocol.WfFrame) -> bool:
+        """読める形の行か。圧縮の形式が標準と違う受信機には、圧縮なしで送るように1回だけ頼む。
+
+        標準と違うものをそのまま解凍すると、でたらめな値になり、ウォーターフォールが真っ白に見える。
+        """
+        if len(wf.data) == (protocol.WF_COMPRESSED_BYTES if wf.compressed else protocol.WF_BINS):
+            self._wf_unreadable = 0
+            return True
+        self._wf_unreadable += 1
+        if not self._wf_plain:
+            self._wf_plain = True
+            log.info(
+                "%s:%d のウォーターフォールは圧縮の形式が標準と違うため、圧縮なしで受けます（圧縮=%s %dバイト 先頭 %s）",
+                self.host, self.port, wf.compressed, len(wf.data), wf.data[:48].hex(),
+            )  # fmt: skip
+            await self._send_wf(protocol.WF_UNCOMPRESSED)
+        elif self._wf_unreadable > WF_MAX_UNREADABLE:
+            log.warning("%s:%d のウォーターフォールを読めません（%dバイト）", self.host, self.port, len(wf.data))
+            await self.stop_waterfall()
+            raise WaterfallUnavailable("この受信機のウォーターフォールは、読めない形式で送られてきます")
+        return False
 
     def _wf_frame(self, wf: protocol.WfFrame) -> WaterfallFrame:
         bins = decode_waterfall(wf.data) if wf.compressed else wf.data
@@ -413,9 +441,11 @@ class KiwiClient:
                 tag, body = protocol.split_tag(message)
                 if tag == "W/F":
                     try:
-                        yield self._wf_frame(protocol.parse_wf(body))
+                        wf = protocol.parse_wf(body)
                     except ValueError:
                         continue
+                    if await self._readable(wf):
+                        yield self._wf_frame(wf)
                 elif tag == "MSG":
                     for name, value in protocol.parse_msg(body):
                         self._note_msg("W/F", name, value)

@@ -26,6 +26,7 @@ from ..base import (
 SND_FLAG_COMPRESSED = 0x10
 WF_FLAG_COMPRESSED = 0x1  # flags_x_zoom の上位16ビット
 WF_BINS = 1024
+WF_COMPRESSED_BYTES = (WF_BINS + 10) // 2  # 先頭に10点の詰め物が付き、2点で1バイト
 
 KEEPALIVE = "SET keepalive"
 # 利用者一覧（自分の接続の、受信機側の制限の残り時間を含む）。公式画面も定期的に送っている
@@ -84,6 +85,9 @@ WF_SETUP = (
     "SET wf_comp=1",  # 回線を節約するため圧縮して受ける
     "SET interp=13",  # 受信機の画面の既定値
 )
+
+
+WF_UNCOMPRESSED = "SET wf_comp=0"
 
 
 @dataclass(frozen=True)

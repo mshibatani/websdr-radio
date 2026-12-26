@@ -422,3 +422,21 @@ async def test_release_on_no_dup_receiver_pauses_instead_of_swapping(env):
     listener, event = await open_wf(mgr)  # 開き直すと、止めてあったウォーターフォールを再開する
     assert event["mode"] == "wide" and src.attached == 2 and len(factory.created) == 1
     await mgr.shutdown()
+
+
+async def test_unreadable_waterfall_shows_the_reason(env):
+    mgr, *_ = env
+    await _start(mgr)
+    listener, event = await open_wf(mgr)
+    assert event["mode"] == "wide"
+
+    async def unreadable():
+        raise WaterfallUnavailable("読めない形式です")
+        yield
+
+    session = mgr._session
+    session.source.waterfall_frames = unreadable
+    await mgr._wf_reader(session)
+    event = await next_mode(listener)
+    assert (event["mode"], event["detail"]) == ("audio", "読めない形式です")
+    assert mgr.connected

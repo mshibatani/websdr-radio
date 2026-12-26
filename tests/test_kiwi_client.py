@@ -267,6 +267,34 @@ async def test_waterfall_view_change_and_clamp():
     assert server.wf_sent("SET wf_speed=")[-2] == "SET wf_speed=1"
 
 
+async def test_nonstandard_waterfall_compression_is_turned_off():
+    """圧縮の形式が標準と違う受信機。解凍するとでたらめな値になるので、圧縮なしで受け直す。"""
+    async with FakeKiwiServer() as server:
+        server.wf_odd = True
+        client = KiwiClient("127.0.0.1", server.port, waterfall=VIEW)
+        await client.connect(PARAMS)
+        rows = client.waterfall_frames()
+        for _ in range(3):
+            f = await asyncio.wait_for(anext(rows), 2)
+            assert len(f.bins) == 1024  # 読めない行は渡さない
+            assert (f.bins[300], f.bins[100]) == (195 - 13, 135 - 13)
+        await client.close()
+    assert server.wf_sent("SET wf_comp=") == ["SET wf_comp=1", "SET wf_comp=0"]
+
+
+async def test_unreadable_waterfall_is_given_up(monkeypatch):
+    monkeypatch.setattr("internet_radio.sources.kiwi.client.WF_MAX_UNREADABLE", 3)
+    async with FakeKiwiServer() as server:
+        server.wf_odd, server.wf_plain_ok = True, False
+        client = KiwiClient("127.0.0.1", server.port, waterfall=VIEW)
+        await client.connect(PARAMS)
+        with pytest.raises(WaterfallUnavailable, match="読めない形式"):
+            await asyncio.wait_for(anext(client.waterfall_frames()), 2)
+        assert client.waterfall_paused  # 送信を止めさせ、音声は続ける
+        await wait_until(lambda: server.wf_sent("SET wf_speed=")[-1] == "SET wf_speed=0")
+        await client.close()
+
+
 async def test_silent_waterfall_refusal_times_out_quickly():
     # 実機では、ウォーターフォール付きの枠が空いていないとき何も返さないことがある
     async with FakeKiwiServer(wf_silent=True) as server:

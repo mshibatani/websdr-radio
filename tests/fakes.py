@@ -258,6 +258,8 @@ class FakeKiwiServer:
         self._live: dict = {}  # conn -> タイムスタンプ
         self.limit = (1, 300)  # (rt, rn): 1=無操作時間, 2=24時間, 0=制限なし  # 空きがないとき何も返さずに待たせる受信機（実機で観測）
         self.wf_cal = wf_cal
+        self.wf_odd = False  # 圧縮したウォーターフォールを、標準と違う形式（512バイト）で送る受信機
+        self.wf_plain_ok = True  # 圧縮なしの頼みを聞くか
         self.wf_received: list[str] = []
         self.wf_frames_sent = 0
         self.received: list[str] = []
@@ -417,7 +419,12 @@ class FakeKiwiServer:
                 for i in range(297, 304):
                     bins[i] = 195
                 data = adpcm_encode([bins[0]] * 10 + bins, low=0, high=255)
-                header = struct.pack("<III", x_bin, (1 << 16) | zoom, seq)
+                plain = self.wf_plain_ok and self.wf_sent("SET wf_comp=")[-1:] == ["SET wf_comp=0"]
+                if plain:
+                    data = bytes(bins)
+                elif self.wf_odd:
+                    data = bytes(range(256)) * 2
+                header = struct.pack("<III", x_bin, (0 if plain else 1 << 16) | zoom, seq)
                 await conn.send(b"W/F " + header + data)
                 self.wf_frames_sent += 1
                 seq += 1

@@ -675,6 +675,7 @@ class SessionManager:
 
     async def _wf_reader(self, session: _Session) -> None:
         source = session.source
+        detail = "受信機からウォーターフォールが切られました"
         try:
             async for frame in source.waterfall_frames():
                 session.wf_last = frame
@@ -682,11 +683,13 @@ class SessionManager:
                     listener.push(frame)
         except asyncio.CancelledError:
             raise
+        except SourceError as e:
+            detail = str(e)
         except Exception:  # noqa: BLE001
             log.exception("ウォーターフォールの受信中のエラー")
         if not session.ended and session.source is source and session.wf_mode == "wide":
             # 音声は続いているがウォーターフォールだけ切られた
-            self._set_wf_mode(session, "audio", "受信機からウォーターフォールが切られました")
+            self._set_wf_mode(session, "audio", detail)
 
     # ------------------------------------------------------------ 状態
 
