@@ -9,8 +9,14 @@ from fastapi.testclient import TestClient
 from internet_radio import plugins as pl
 from internet_radio.api import create_app
 from internet_radio.config import Settings
-from internet_radio.plugins import ModeNotSupported, PluginHost, load_plugins
-from internet_radio.session import SessionManager
+from internet_radio.plugins import (
+    InvalidOption,
+    ModeNotSupported,
+    PluginFailed,
+    PluginHost,
+    load_plugins,
+)
+from internet_radio.session import Conflict, NotConnected, SessionManager
 from internet_radio.sources.kiwi.directory import DirectoryCache
 
 PCM = b"\x01\x00" * 512
@@ -296,6 +302,82 @@ async def test_options_are_checked_and_passed(env):
     assert host.configure("echo", options={"script": "auto"})["options"]["script"]["value"] == "auto"
     await wait_until(lambda: got[-1] == ("script", "auto"))
     assert plugin.calls.count("start") == 1
+
+
+# ---------------------------------------------------------------- ボタン
+
+
+class ButtonOnly:
+    title = "ボタン"
+    modes = {"cw": False}
+    buttons = {"up": "上へ"}
+
+    def __init__(self):
+        self.answer = {"freq_khz": 7020.5, "detail": "移りました"}
+        self.pressed = []
+
+    def press(self, button, stream, spectrum):
+        self.pressed.append((button, stream, spectrum))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.fixture
+async def button_env(tmp_path):
+    factory = SourceFactory()
+    mgr = SessionManager(factory, FakeStatus(status(users=0, users_max=8)), tmp_path / "rec",
+                         clock=FakeClock(), tick=0.002)
+    plugin = ButtonOnly()
+    host = PluginHost({"b": plugin}, tmp_path / "data", FakeClock())
+    mgr.observer = host
+    yield mgr, factory, host, plugin
+    await mgr.shutdown()
+    await host.close()
+
+
+async def test_button_plugin_gets_no_audio_and_is_not_an_audience(button_env):
+    mgr, factory, host, plugin = button_env
+    with pytest.raises(NotConnected):
+        await host.press("b", "up", mgr)
+    await _start(mgr)
+    factory.last.feed(PCM)
+    state = host.states()[0]
+    assert (state["listens"], state["active"], state["supported"]) == (False, False, True)
+    host.add_listener("b")
+    assert host.watchers() == 0  # D2: ボタンを出しているだけでは、聴いている人に数えない
+    with pytest.raises(InvalidOption):
+        host.configure("b", enabled=True)
+
+
+async def test_button_answer_and_refusals(button_env):
+    mgr, _, host, plugin = button_env
+    await _start(mgr)
+    assert await host.press("b", "up", mgr) == plugin.answer
+    button, stream, spectrum = plugin.pressed[0]
+    assert (button, stream.freq_khz, spectrum) == ("up", 7010, None)
+    assert mgr.status()["freq_khz"] == 7010  # P3: 答えるだけで、プラグインからは同調しない
+    with pytest.raises(InvalidOption):
+        await host.press("b", "left", mgr)
+    plugin.answer = ValueError("壊れた")
+    with pytest.raises(PluginFailed, match="壊れた"):
+        await host.press("b", "up", mgr)
+    await mgr.tune(mode="usb")
+    with pytest.raises(ModeNotSupported):
+        await host.press("b", "up", mgr)
+
+
+async def test_button_answer_is_dropped_when_tuning_changed_meanwhile(button_env):
+    mgr, _, host, plugin = button_env
+    await _start(mgr)
+    gate = threading.Event()
+    plugin.press = lambda *a: gate.wait(5) and plugin.answer
+    task = asyncio.create_task(host.press("b", "up", mgr))
+    await asyncio.sleep(0.01)
+    await mgr.tune(freq_khz=7015)
+    gate.set()
+    with pytest.raises(Conflict):
+        await task
 
 
 # ---------------------------------------------------------------- 読み込み

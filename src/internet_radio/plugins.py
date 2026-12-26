@@ -2,6 +2,7 @@
 
 プラグインは受信中の音声とSメーター値を受け取り、結果をイベント（dict）で返す。受信機を操作する手段は渡さない（P3）。
 解析はプラグインごとのスレッドで動かし、音声の配信を遅らせない（P4）。
+画面にボタンを出すこともできる。人が押したときだけ呼ばれ、移りたい周波数を答えると、サーバーが同調する（P7）。
 
 プラグインの作り方: `plugins/<name>/__init__.py` に、`Plugin` の形のものを返す `create_plugin()` を置く。
 """
@@ -15,13 +16,17 @@ import re
 import sys
 import threading
 from collections import deque
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Mapping, Protocol
+from typing import Awaitable, Callable, Generator, Mapping, Protocol
 
-from .session import EndInfo, Listener, utcnow
-from .sources.base import AudioFrame, TuneParams
+import numpy as np
+
+from . import waterfall as wfcalc
+from .session import Conflict, EndInfo, Listener, NotConnected, ScanStopped, utcnow
+from .sources.base import AudioFrame, InvalidTuning, TuneParams, WaterfallFrame
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +34,10 @@ log = logging.getLogger(__name__)
 MAX_PENDING_FRAMES = 240
 # 直近の結果として覚えておくイベントの数
 HISTORY = 1000
+# ボタン1回で、あちこちの周波数を聞いてよい回数と時間（公開受信機を自動で動かし続けないため）
+MAX_PROBES = 24
+MAX_SCAN_S = 45.0
+MAX_PROBE_S = 2.0
 # 保存するファイルの1行の長さの目安
 LINE_CHARS = 60
 
@@ -51,6 +60,63 @@ class StreamInfo:
         return cls(
             sample_rate, params.freq_khz, params.carrier_khz, params.mode, params.low_cut, params.high_cut
         )
+
+
+@dataclass(frozen=True)
+class Spectrum:
+    """直近数秒の受信機のウォーターフォール。ボタンが押されたときにプラグインに渡す。"""
+
+    start_khz: float  # 左端
+    step_khz: float  # 1点の幅。i 番目の点の中央は start_khz + (i + 0.5) * step_khz
+    levels: np.ndarray  # 行（古い順）×点 の dBm。データのない所は NaN
+
+
+@dataclass(frozen=True)
+class Probe:
+    """「ここをこの受信幅で聞かせてほしい」という頼み。"""
+
+    freq_khz: float
+    mode: str
+    low_cut: int
+    high_cut: int
+    seconds: float
+
+
+@dataclass(frozen=True)
+class Heard:
+    """Probe の場所で聞こえた音。"""
+
+    audio: np.ndarray  # 16bit モノラル
+    sample_rate: float
+
+
+class Receiver(Protocol):
+    """ボタンの処理に使う受信機の機能（SessionManager）。プラグインには渡さない。"""
+
+    def recent_waterfall(self) -> list[WaterfallFrame] | None: ...
+
+    def scan(self) -> AbstractAsyncContextManager[Callable[[TuneParams, float], Awaitable[bytes]]]: ...
+
+
+class ButtonPlugin(Protocol):
+    """ボタンだけのプラグイン。音声は受け取らない（feed などを持たない）。
+
+    音声を解析するプラグインがボタンも持つときは、press が feed と同時に別のスレッドから呼ばれることに注意。
+    """
+
+    title: str
+    modes: Mapping[str, bool]  # 対応するモード（値は使わない）
+    buttons: Mapping[str, str]  # ボタンの名前 → 表示名
+
+    def press(self, button: str, stream: StreamInfo, spectrum: Spectrum | None) -> dict:
+        """人がボタンを押した。spectrum は、ウォーターフォールがないか、まだ1行も届いていなければ None。
+
+        {"freq_khz": 移りたい周波数 または None, "detail": 画面に出す説明} を返す。
+        """
+
+    # 任意: ウォーターフォールがないときに、press の代わりに使う。Probe を yield すると Heard が返るジェネレーターで、
+    # 最後に press と同じ形の答えを return する。回数と時間はサーバーが限る（MAX_PROBES、MAX_SCAN_S）
+    # def scan(self, button: str, stream: StreamInfo) -> Generator[Probe, Heard, dict]: ...
 
 
 class Plugin(Protocol):
@@ -89,8 +155,18 @@ class InvalidOption(Exception):
     """プラグインにない設定、または選べない値。"""
 
 
+class PluginFailed(Exception):
+    """ボタンの処理で例外が出た。"""
+
+
 class ModeNotSupported(Exception):
     """プラグインが今のモードに対応していない。"""
+
+
+def _answer(raw: Mapping) -> dict:
+    """ボタンの答えの形をそろえる。"""
+    freq = raw.get("freq_khz")
+    return {"freq_khz": None if freq is None else float(freq), "detail": str(raw.get("detail", ""))}
 
 
 def load_plugins(directory: Path) -> dict[str, Plugin | str]:
@@ -297,6 +373,8 @@ class _Entry:
     modes: dict[str, bool]
     runner: _Runner | None
     saver: TextSaver
+    plugin: object = None
+    buttons: dict[str, str] = field(default_factory=dict)  # ボタンの名前 → 表示名
     options: dict[str, dict] = field(default_factory=dict)  # 選べる設定
     values: dict[str, str] = field(default_factory=dict)  # 今の設定
     error: str | None = None
@@ -335,9 +413,12 @@ class PluginHost:
             if isinstance(plugin, str):
                 self._entries[name] = _Entry(name, name, {}, None, saver, error=plugin)
             else:
+                # ボタンだけのプラグインは音声を受け取らないので、スレッドも要らない
+                runner = _Runner(name, plugin, self._emit) if hasattr(plugin, "feed") else None
                 self._entries[name] = _Entry(
-                    name, plugin.title, dict(plugin.modes), _Runner(name, plugin, self._emit), saver
-                )
+                    name, plugin.title, dict(plugin.modes), runner, saver, plugin,
+                    dict(getattr(plugin, "buttons", {})),
+                )  # fmt: skip
                 options = dict(getattr(plugin, "options", {}))
                 self._entries[name].options = options
                 self._entries[name].values = {k: o["default"] for k, o in options.items()}
@@ -411,6 +492,8 @@ class PluginHost:
     ) -> dict:
         """オン・オフ（今のモードについて）、ファイルに保存するか、プラグインごとの設定を変える。"""
         entry = self._entry(name)
+        if entry.plugin is not None and entry.runner is None and (enabled is not None or save is not None):
+            raise InvalidOption(f"{entry.title}にはスイッチや保存がありません")
         for key, value in (options or {}).items():
             if key not in entry.options or value not in entry.options[key]["values"]:
                 raise InvalidOption(f"{entry.title}にない設定です: {key}={value}")
@@ -437,6 +520,66 @@ class PluginHost:
             entry.save_error = None
             self._push_state(entry)
         return self._state(entry)
+
+    async def press(self, name: str, button: str, receiver: Receiver) -> dict:
+        """P7: 人がボタンを押した。プラグインの答え（移りたい周波数と説明）を返す。同調は呼んだ側が行う。"""
+        entry = self._entry(name)
+        if button not in entry.buttons:
+            raise InvalidOption(f"{entry.title}にないボタンです: {button}")
+        stream = self._stream
+        if stream is None:
+            raise NotConnected("受信機に接続していません")
+        if stream.info.mode not in entry.modes:
+            raise ModeNotSupported(f"{entry.title}は {stream.info.mode.upper()} モードでは使えません")
+        rows = receiver.recent_waterfall()
+
+        def ask() -> dict:
+            spectrum = Spectrum(*wfcalc.stack_frames(rows)) if rows else None
+            return _answer(entry.plugin.press(button, stream.info, spectrum))
+
+        try:
+            if rows is None and hasattr(entry.plugin, "scan"):
+                answer = await self._scan(entry.plugin.scan(button, stream.info), receiver)
+            else:
+                answer = await asyncio.to_thread(ask)
+        except ScanStopped:
+            return _answer({"detail": "探すのを止めました"})
+        except InvalidTuning as e:  # 受信機の範囲の端まで来た
+            return _answer({"detail": f"信号は見つかりませんでした。{e}"})
+        except (Conflict, NotConnected):
+            raise
+        except Exception as e:
+            log.exception("プラグイン %s のボタンの処理でエラーが起きました", name)
+            raise PluginFailed(f"{entry.title}でエラーが起きました: {type(e).__name__}: {e}") from e
+        if self._stream is not stream:
+            raise Conflict("探している間に周波数か接続が変わったので、移りませんでした")
+        return answer
+
+    async def _scan(self, steps: Generator[Probe, Heard, dict], receiver: Receiver) -> dict:
+        """プラグインの頼みに沿って、あちこちを短く聞かせる。"""
+
+        def advance(heard: Heard | None) -> Probe | dict:
+            try:
+                return steps.send(heard)
+            except StopIteration as e:
+                return _answer(e.value)
+
+        loop = asyncio.get_running_loop()
+        end = loop.time() + MAX_SCAN_S
+        try:
+            async with receiver.scan() as listen:
+                step = await asyncio.to_thread(advance, None)
+                for _ in range(MAX_PROBES):
+                    if isinstance(step, dict) or loop.time() > end:
+                        break
+                    params = TuneParams.build(step.freq_khz, step.mode, step.low_cut, step.high_cut)
+                    pcm = await listen(params, min(step.seconds, MAX_PROBE_S))
+                    assert self._stream is not None
+                    heard = Heard(np.frombuffer(pcm, "<i2"), self._stream.info.sample_rate)
+                    step = await asyncio.to_thread(advance, heard)
+        finally:
+            steps.close()
+        return step if isinstance(step, dict) else _answer({"detail": "時間内に信号は見つかりませんでした"})
 
     def results(self, name: str, since: int = 0, limit: int = HISTORY) -> list[dict]:
         entry = self._entry(name)
@@ -472,6 +615,7 @@ class PluginHost:
         """今の受信とスイッチに合わせて、動かす・止める・始め直す。"""
         runner = entry.runner
         if runner is None:
+            self._push_state(entry)
             return
         stream = self._stream
         want = stream is not None and entry.error is None and entry.enabled(stream.info.mode)
@@ -495,6 +639,8 @@ class PluginHost:
             "supported": mode in entry.modes,  # 今のモードで使えるか
             "enabled": mode is not None and entry.enabled(mode),
             "active": entry.active,
+            "listens": entry.runner is not None,  # 音声を受け取るか（スイッチと保存があるか）
+            "buttons": entry.buttons,
             "options": {k: {**o, "value": entry.values[k]} for k, o in entry.options.items()},
             "error": entry.error,
             "save": entry.save,

@@ -19,7 +19,14 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from . import policy
 from .config import Settings
 from .favorites import FavoriteStore, receiver_key
-from .plugins import InvalidOption, ModeNotSupported, PluginHost, PluginNotFound, load_plugins
+from .plugins import (
+    InvalidOption,
+    ModeNotSupported,
+    PluginFailed,
+    PluginHost,
+    PluginNotFound,
+    load_plugins,
+)
 from .session import Conflict, EndInfo, Listener, NoAudio, NotConnected, SessionManager
 from .sources.base import MODES, SourceError, WaterfallFrame
 from .sources.kiwi.client import KiwiClient
@@ -139,6 +146,10 @@ def create_app(
     @app.exception_handler(InvalidOption)
     async def on_invalid_option(_: Request, exc: InvalidOption):
         return JSONResponse({"detail": str(exc), "code": "invalid_option"}, status_code=422)
+
+    @app.exception_handler(PluginFailed)
+    async def on_plugin_failed(_: Request, exc: PluginFailed):
+        return JSONResponse({"detail": str(exc), "code": "plugin_failed"}, status_code=500)
 
     @app.exception_handler(ModeNotSupported)
     async def on_mode_not_supported(_: Request, exc: ModeNotSupported):
@@ -359,6 +370,23 @@ def create_app(
     @app.patch("/api/plugins/{name}")
     async def configure_plugin(name: str, req: PluginRequest):
         return plugins.configure(name, req.enabled, req.save, req.options)
+
+    @app.post("/api/plugins/{name}/buttons/{button}")
+    async def press_plugin_button(name: str, button: str):
+        """人がボタンを押した。プラグインが周波数を答えたら同調する。信号を探すときは、答えまで数十秒かかる。"""
+        answer = await plugins.press(name, button, manager)
+        freq = answer["freq_khz"]
+        if freq is None:
+            manager.touch()
+            session = manager.status()
+        else:
+            session = await manager.tune(freq_khz=freq)
+        return {"moved": freq is not None, "detail": answer["detail"], "session": session}
+
+    @app.post("/api/scan/stop")
+    async def stop_scan():
+        """ボタンで始めた信号探しを途中で止め、元の周波数に戻す。"""
+        return {"stopped": manager.stop_scan()}
 
     @app.get("/api/plugins/{name}/results")
     async def plugin_results(

@@ -65,6 +65,24 @@ def waterfall_peaks(frame: WaterfallFrame, min_snr_db: float, limit: int) -> dic
     return {"start_khz": frame.start_khz, "span_khz": frame.span_khz, "unit": "dBm", **result}
 
 
+def stack_frames(frames: list[WaterfallFrame]) -> tuple[float, float, np.ndarray]:
+    """直近の行を、最後の行の周波数の並びにそろえて重ねる。(左端 kHz, 1点の幅 kHz, 行×点の dBm) を返す。
+
+    同調すると表示範囲がずれるので、前の行は重なる部分だけを使う。ない所は NaN。拡大率の違う行は使わない。
+    """
+    last = frames[-1]
+    n = len(last.bins)
+    step = last.span_khz / n
+    same = [f for f in frames if len(f.bins) == n and abs(f.span_khz - last.span_khz) < 1e-6 * last.span_khz]
+    levels = np.full((len(same), n), np.nan, np.float32)
+    for row, frame in zip(levels, same, strict=True):
+        shift = round((frame.start_khz - last.start_khz) / step)
+        a, b = max(0, shift), min(n, n + shift)
+        if a < b:
+            row[a:b] = frame_dbm(frame)[a - shift : b - shift]
+    return last.start_khz, step, levels
+
+
 def audio_band(params: TuneParams) -> tuple[float, float, int]:
     """Audio frequency range (Hz) of the passband, and the direction that maps it to RF (+1 / -1)."""
     low, high = params.low_cut, params.high_cut

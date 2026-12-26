@@ -12,11 +12,12 @@ import contextlib
 import itertools
 import logging
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import AsyncIterator, Awaitable, Callable, Protocol
 
 from . import policy
 from . import waterfall as wfcalc
@@ -84,6 +85,10 @@ def _limit_dict(limit) -> dict | None:
     }
 
 
+class ScanStopped(Exception):
+    """人の操作で、信号を探すのを途中で止めた。"""
+
+
 class NoAudio(Exception):
     """まだ音声がない（E6）。"""
 
@@ -145,6 +150,24 @@ class _Recording:
         }
 
 
+# 信号を探して周波数を移った直後に、読み捨てる音の長さ（移る前の音がまだ届くため）
+SCAN_SETTLE_S = 0.6
+SCAN_AUDIO_TIMEOUT_S = 5.0
+
+
+@dataclass
+class _Scan:
+    """信号を探している間の音声の受け取り口。None は中止または切断の合図。"""
+
+    queue: asyncio.Queue[bytes | None] = field(default_factory=asyncio.Queue)
+    stopped: bool = False
+    finished: asyncio.Event = field(default_factory=asyncio.Event)  # 元の周波数に戻し終えた
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.queue.put_nowait(None)
+
+
 @dataclass
 class _Session:
     host: str
@@ -162,6 +185,7 @@ class _Session:
     ring: RingBuffer
     listeners: set[Listener] = field(default_factory=set)
     recording: _Recording | None = None
+    scan: _Scan | None = None  # 信号を探している間だけ
     rssi_dbm: float | None = None
     reader_task: asyncio.Task | None = None
     watchdog_task: asyncio.Task | None = None
@@ -173,6 +197,7 @@ class _Session:
     wf_detail: str | None = None
     wf_view: WaterfallView | None = None
     wf_last: WaterfallFrame | None = None
+    wf_recent: deque[tuple[datetime, WaterfallFrame]] = field(default_factory=lambda: deque(maxlen=200))
     wf_task: asyncio.Task | None = None
     wf_release_task: asyncio.Task | None = None
     wf_chans: int | None = None  # この受信機のウォーターフォール枠の数（公開一覧から）
@@ -354,6 +379,11 @@ class SessionManager:
             current.freq_khz if freq_khz is None else freq_khz, new_mode, low_cut, high_cut
         )
         _check_band(params, session.band)
+        if session.scan is not None:
+            # 探している途中でも、人の操作を優先する。元に戻す指示が後から届かないように、終わるのを待つ
+            scan = session.scan
+            scan.stop()
+            await scan.finished.wait()
         try:
             await session.source.tune(params)
         except Exception:
@@ -369,6 +399,71 @@ class SessionManager:
         self.touch()
         await self._follow_tuning(session)
         return self.status()
+
+    # ------------------------------------------------------------ 信号を探す
+
+    @contextlib.asynccontextmanager
+    async def scan(self) -> AsyncIterator[Callable[[TuneParams, float], Awaitable[bytes]]]:
+        """あちこちの周波数を短く聞く。with の中で listen(params, 秒数) を呼ぶと、そこの音声が返る。
+
+        人がボタンを押したときだけ使うこと。回数と時間は呼ぶ側で限る。
+        この間は、解析プラグインに音声を渡さず、画面の周波数も変えない。終わると元の周波数に戻る。
+        """
+        session = self._require()
+        if session.recording is not None:
+            raise Conflict("録音中は、周波数を動かして信号を探せません")
+        if session.scan is not None:
+            raise Conflict("もう信号を探しています")
+        scan = session.scan = _Scan()
+        self.touch()
+        try:
+            yield lambda params, seconds: self._listen_at(session, scan, params, seconds)
+        finally:
+            try:
+                if not session.ended:
+                    with contextlib.suppress(Exception):
+                        await session.source.tune(session.params)
+            finally:
+                session.scan = None
+                scan.finished.set()
+                self._notify("on_gap")
+                self.touch()
+
+    async def _listen_at(
+        self, session: _Session, scan: _Scan, params: TuneParams, seconds: float
+    ) -> bytes:
+        _check_band(params, session.band)
+        if scan.stopped:
+            raise ScanStopped()
+        if session.ended:
+            raise NotConnected("受信機に接続していません")
+        await session.source.tune(params)
+        while not scan.queue.empty():
+            scan.queue.get_nowait()
+        if scan.stopped:
+            raise ScanStopped()
+        rate = session.source.sample_rate
+        skip, want = (int(s * rate) * 2 for s in (SCAN_SETTLE_S, seconds))
+        heard = b""
+        while len(heard) < skip + want:
+            try:
+                pcm = await asyncio.wait_for(scan.queue.get(), SCAN_AUDIO_TIMEOUT_S)
+            except TimeoutError:
+                raise Conflict("音声が届かないため、探すのをやめました") from None
+            if pcm is None:
+                if session.ended:
+                    raise NotConnected("受信機に接続していません")
+                raise ScanStopped()
+            heard += pcm
+        return heard[skip : skip + want]
+
+    def stop_scan(self) -> bool:
+        """探すのを途中で止める。探していなければ False。"""
+        session = self._require()
+        if session.scan is None:
+            return False
+        session.scan.stop()
+        return True
 
     # ------------------------------------------------------------ ウォーターフォール
 
@@ -476,6 +571,16 @@ class SessionManager:
             raise NoAudio("まだ音声を受信していません")
         return {"source": "audio", **wfcalc.audio_peaks(pcm, rate, session.params, min_snr_db, limit)}
 
+    def recent_waterfall(self, seconds: float = 5.0) -> list[WaterfallFrame] | None:
+        """直近の受信機のウォーターフォールの行（古い順）。使っていなければ None。"""
+        session = self._require()
+        if session.wf_mode == "pending":
+            raise Conflict("ウォーターフォールの準備中です。数秒待ってから押してください")
+        if session.wf_mode != "wide":
+            return None
+        since = self._clock() - timedelta(seconds=seconds)
+        return [frame for at, frame in session.wf_recent if at >= since]
+
     def _full_span(self, session: _Session) -> float:
         return float(getattr(session.source, "full_span_khz", 30000.0))
 
@@ -527,6 +632,7 @@ class SessionManager:
         session.wf_detail = detail
         if mode != "wide":
             session.wf_last = None
+            session.wf_recent.clear()
         event = self._waterfall_event(session)
         for listener in session.wf_listeners:
             listener.push(event)
@@ -679,6 +785,7 @@ class SessionManager:
         try:
             async for frame in source.waterfall_frames():
                 session.wf_last = frame
+                session.wf_recent.append((self._clock(), frame))
                 for listener in session.wf_listeners:
                     listener.push(frame)
         except asyncio.CancelledError:
@@ -739,6 +846,7 @@ class SessionManager:
             "receiver_limit": _limit_dict(getattr(session.source, "receiver_limit", None)),
             "listeners": len(session.listeners),
             "recording": session.recording.to_dict() if session.recording else None,
+            "scanning": session.scan is not None,
             "waterfall": {
                 "mode": session.wf_mode,
                 "detail": session.wf_detail,
@@ -776,6 +884,8 @@ class SessionManager:
         session = self._require()
         if session.recording is not None:
             raise Conflict("すでに録音中です")
+        if session.scan is not None:
+            raise Conflict("信号を探している間は録音を始められません")
         now = self._clock()
         path = self._unique_recording_path(session, now)
         session.recording = _Recording(WavRecorder(path, session.source.sample_rate), now)
@@ -860,7 +970,10 @@ class SessionManager:
                 self._finish_recording(session)
         for listener in session.listeners:
             listener.push(frame)  # 音声とSメーターの値を一緒に渡す（モールスに合わせて針を動かすため）
-        self._notify("on_frame", frame)
+        if session.scan is not None:
+            session.scan.queue.put_nowait(frame.pcm)  # あちこちの音なので、解析には渡さない
+        else:
+            self._notify("on_frame", frame)
 
     async def _watchdog(self, session: _Session) -> None:
         while True:
@@ -922,6 +1035,8 @@ class SessionManager:
         session.ended = True
         if self._session is session:
             self._session = None
+        if session.scan is not None:
+            session.scan.stop()
         info = EndInfo(reason, self._clock(), session.host, session.port, detail)
         self._last_end = info
         self._notify("on_end", info)

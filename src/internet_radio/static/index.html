@@ -668,12 +668,19 @@ async function loadPlugins() {
 
 function pluginPanel(state) {
   const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
-  const p = { name: state.name, sock: null, lastId: 0, body: null };
+  const p = { name: state.name, sock: null, lastId: 0, body: null, listens: state.listens, pressing: false };
   p.on = el("input", { type: "checkbox" });
   p.save = el("input", { type: "checkbox" });
   p.title = el("span");
   p.info = el("span", { className: "note" });
   p.error = el("div", { className: "error" });
+  p.buttons = Object.entries(state.buttons || {}).map(([key, textContent]) => el("button", { textContent, onclick: () => pressPlugin(p, key) }));
+  p.stop = el("button", { textContent: "止める", hidden: true, onclick: () => api("POST", "/api/scan/stop").catch(() => {}) });
+  if (!state.listens && !state.error) { // ボタンだけのプラグイン。スイッチ・保存・文字の欄は出さない
+    $("plugins").append(el("div", { className: "plugin" }, el("div", { className: "row" }, p.title, ...p.buttons, p.stop, p.info), p.error));
+    pluginState(p, state);
+    return p;
+  }
   p.text = el("div", { className: "plugin-text" });
   const clear = el("button", { textContent: "消す", onclick: () => { p.text.replaceChildren(); p.body = null; } });
   const saveLabel = el("label", { title: "サーバーの data フォルダに保存します。他の人の交信が含まれるので公開しないでください" }, p.save, " ファイルに保存");
@@ -685,7 +692,7 @@ function pluginPanel(state) {
     return el("label", {}, `${o.title} `, sel);
   });
   $("plugins").append(el("div", { className: "plugin" },
-    el("div", { className: "row" }, el("label", {}, p.on, " ", p.title), ...selects, saveLabel, clear, p.info), p.error, p.text));
+    el("div", { className: "row" }, el("label", {}, p.on, " ", p.title), ...selects, ...p.buttons, p.stop, saveLabel, clear, p.info), p.error, p.text));
   const change = async (body) => {
     try { pluginState(p, await api("PATCH", `/api/plugins/${p.name}`, body)); } catch (e) { p.error.textContent = e.message; }
   };
@@ -695,8 +702,32 @@ function pluginPanel(state) {
   return p;
 }
 
+// 人が押したときだけ、サーバーが信号を探して同調する。ウォーターフォールがないときは、聞いて回るので30秒ほどかかる
+async function pressPlugin(p, button) {
+  clearTimeout(tuneTimer); // 送信待ちの同調が後から割り込まないように
+  tuneTimer = null;
+  p.pressing = true;
+  p.error.textContent = p.info.textContent = "";
+  for (const b of p.buttons) b.disabled = true;
+  const slow = setTimeout(() => { p.info.textContent = "音を聞きながら探しています…（最長40秒ほど）"; p.stop.hidden = false; }, 400);
+  try {
+    const r = await api("POST", `/api/plugins/${p.name}/buttons/${button}`);
+    if (r.moved) $("tune-freq").value = r.session.freq_khz;
+    render(r.session);
+    p.info.textContent = r.detail;
+  } catch (e) { p.error.textContent = e.message; }
+  clearTimeout(slow);
+  p.stop.hidden = true;
+  if (p.error.textContent) p.info.textContent = "";
+  p.pressing = false;
+  for (const b of p.buttons) b.disabled = !p.supported;
+}
+
 function pluginState(p, s) {
   p.title.textContent = s.title;
+  p.supported = s.supported;
+  for (const b of p.buttons) b.disabled = p.pressing || !s.supported;
+  if (!p.listens && !s.error) return;
   p.on.checked = s.active;
   p.on.disabled = !s.supported;
   p.save.checked = s.save;
