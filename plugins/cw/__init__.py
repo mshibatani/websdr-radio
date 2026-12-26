@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .decoder import CwDecoder
+from .repeat import FINISH_S, RepeatFinder
 from .script import Transcriber
 
 STATUS_SECONDS = 1.0
@@ -22,12 +23,19 @@ class CwPlugin:
                 "wabun": "和文",
             },
             "default": "auto",
-        }
+        },
+        "repeat": {
+            "title": "候補",
+            "values": {"off": "出さない", "on": "繰り返しから出す"},
+            "default": "off",
+        },
     }
 
     def __init__(self) -> None:
         self._choice = "auto"
         self._decoder: CwDecoder | None = None
+        self._repeat = False
+        self._finder: RepeatFinder | None = None
         self._text = Transcriber()
         self._weights = self._text.weights
 
@@ -36,6 +44,15 @@ class CwPlugin:
             self._choice = value
             self._text.choose(value)
             self._use_script()
+        elif name == "repeat":
+            self._repeat = value == "on"
+            self._new_finder()
+
+    def _new_finder(self) -> None:
+        """前の計算を捨てて、始めからにする。"""
+        if self._finder is not None:
+            self._finder.close()
+        self._finder = RepeatFinder() if self._repeat else None
 
     def start(self, stream) -> None:
         # 音の高さの範囲。LSB ではパスバンドが負の値になる
@@ -46,12 +63,20 @@ class CwPlugin:
         self._decoder = CwDecoder(
             stream.sample_rate, low, max(low + 100, edges[1]), self._weights
         )
+        self._new_finder()
         self._since_status = 0.0
 
     def feed(self, pcm: bytes, rssi_dbm: float | None) -> list[dict]:
         assert self._decoder is not None
         audio = np.frombuffer(pcm, "<i2")
-        events = self._events(self._decoder.feed(audio), final=False)
+        at = self._decoder._samples
+        symbols = self._decoder.feed(audio)
+        events = self._events(symbols, final=False)
+        if self._finder is not None:
+            if len(audio):  # 和文の間は、音声だけ残して符号は見ない
+                latin = self._text.script == "latin"
+                self._finder.add(self._decoder, at, audio, symbols if latin else [])
+            events += self._candidates()
         self._since_status += len(audio) / self._decoder.fs
         if self._since_status >= STATUS_SECONDS:
             self._since_status = 0.0
@@ -59,10 +84,27 @@ class CwPlugin:
         return events
 
     def gap(self) -> list[dict]:
-        return self._events(self._decoder.flush(), final=True) if self._decoder else []
+        if self._decoder is None:
+            return []
+        if self._finder is None:
+            return self._events(self._decoder.flush(), final=True)
+        events = self._events(self._finder.flush(self._decoder), final=True)
+        return events + self._candidates()
 
     def stop(self) -> list[dict]:
-        return self.gap()
+        events = self.gap()
+        if self._finder is not None:
+            events += self._candidates(FINISH_S)
+            self._finder.close()
+            self._finder = None
+        return events
+
+    def _candidates(self, wait_s: float = 0.0) -> list[dict]:
+        """繰り返しから読んだコールサイン。確定した文字とは別に出し、文字は書き換えない（C1）。"""
+        return [
+            {"type": "candidate", "call": call, "copies": 2}
+            for call in self._finder.results(wait_s)
+        ]
 
     def _use_script(self) -> None:
         """今の文字の種類に合わせて、解読器の符号の出やすさを変える。"""

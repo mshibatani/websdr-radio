@@ -321,3 +321,91 @@ def test_known_words_help_only_the_spaces(cw):
     # 知らない語は、今までどおり間隔だけで決める。文字は変えない
     assert text("TNZ", "FEB", gap=4.4) == "TNZFEB"
     assert text("TNZ", "FEB", gap=6.0) == "TNZ FEB"
+
+
+# ---------------------------------------------------------------- 繰り返しからの候補
+
+
+def repeated(cw, first, second, seed, hidden=0.25, snr=8.0):
+    """CQ CQ DE <first> <second> K。1回目と2回目の別々の所を、強い雑音で隠す。"""
+    text = f"CQ CQ DE {first} {second} K"
+    audio = keyed(codes_of(cw, text), snr=snr, seed=seed).astype(float)
+    units = [
+        sum(3 if m == "-" else 1 for m in c) + len(c) + 2 if c else 4
+        for c in codes_of(cw, text)
+    ]
+    starts = np.concatenate([[0], np.cumsum(units)]) * 1.2 / 20 + 1.0
+    rng = np.random.default_rng(seed)
+    noise = audio[: int(0.8 * FS)].std() * 8
+    for word, where in ((3, 0.15), (4, 0.6)):
+        i = sum(len(w) + 1 for w in text.split()[:word])
+        a, b = starts[i], starts[i + len(text.split()[word])]
+        a, b = a + where * (b - a), a + (where + hidden) * (b - a)
+        n = int(b * FS) - int(a * FS)
+        # 雑音も解読する幅の中だけにする
+        spectrum, f = np.fft.rfft(rng.normal(0, 1, n)), np.fft.rfftfreq(n, 1 / FS)
+        spectrum[(f < 300) | (f > 700)] = 0
+        burst = np.fft.irfft(spectrum, n)
+        audio[int(a * FS) : int(b * FS)] += burst / burst.std() * noise
+    return (audio / np.abs(audio).max() * 12000).astype("<i2")
+
+
+def play_repeat(cw, audio, value="on", script="latin"):
+    plugin = cw.create_plugin()
+    plugin.set_option("script", script)
+    plugin.set_option("repeat", value)
+    plugin.start(stream())
+    events = []
+    for i in range(0, len(audio), 2048):
+        events += plugin.feed(audio[i : i + 2048].tobytes(), -80.0)
+    return events + plugin.stop()
+
+
+def calls_of(events):
+    return [e["call"] for e in events if e["type"] == "candidate"]
+
+
+def test_repeat_reads_what_neither_copy_shows(cw):
+    found = 0
+    for seed, call in enumerate(["JA1XYZ", "JH7QRP", "JR2FKB", "JE6LVW"]):
+        audio = repeated(cw, call, call, seed)
+        events = play_repeat(cw, audio)
+        assert set(calls_of(events)) <= {call}  # 間違った候補は出さない
+        found += calls_of(events) == [call]
+        # 解読した文字は、オンでもオフでも変わらない
+        off = play_repeat(cw, audio, "off")
+        assert calls_of(off) == []
+        assert text_of(events) == text_of(off)
+        assert call not in text_of(off).replace(" ", "")
+    assert found >= 3
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "CQ CQ DE JA1XYZ JA1XWV K",  # 似た別の局
+        "JA1XYZ DE JH7QRP K JA1XYZ",  # 1回ずつ
+        "UR RST 599 599 QTH TOKYO TOKYO",  # 手がかりの語がない
+    ],
+)
+def test_repeat_gives_up(cw, text):
+    audio = keyed(codes_of(cw, text), snr=15)
+    assert calls_of(play_repeat(cw, audio)) == []
+
+
+def test_repeat_is_off_by_default(cw):
+    assert cw.create_plugin().options["repeat"]["default"] == "off"
+    audio = keyed(codes_of(cw, "CQ DE JA1XYZ JA1XYZ K"), snr=15)
+    assert calls_of(play(cw, audio)) == []
+    assert calls_of(play_repeat(cw, audio)) == ["JA1XYZ"]
+
+
+def test_repeat_failure_does_not_stop_decoding(cw, monkeypatch):
+    def broken(*_):
+        raise ValueError("試験")
+
+    monkeypatch.setattr(cw.repeat, "read_together", broken)
+    audio = keyed(codes_of(cw, "CQ DE JA1XYZ JA1XYZ K"), snr=15)
+    events = play_repeat(cw, audio)
+    assert text_of(events) == "CQ DE JA1XYZ JA1XYZ K"
+    assert calls_of(events) == []

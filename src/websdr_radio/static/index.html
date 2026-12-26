@@ -51,6 +51,8 @@
   .plugin-text { height: 8em; overflow: auto; margin-top: 6px; padding: 6px 8px; background: #8881; border-radius: 4px;
     font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   .plugin-text .head { color: var(--muted); font-size: .8rem; }
+  .plugin-candidates { margin-top: 6px; font-family: ui-monospace, monospace; }
+  .plugin-candidates:empty { display: none; }
   #wf-mode { font-size: .85rem; color: var(--muted); }
 </style>
 </head>
@@ -682,7 +684,8 @@ function pluginPanel(state) {
     return p;
   }
   p.text = el("div", { className: "plugin-text" });
-  const clear = el("button", { textContent: "消す", onclick: () => { p.text.replaceChildren(); p.body = null; } });
+  p.candidates = el("div", { className: "plugin-candidates" });
+  const clear = el("button", { textContent: "消す", onclick: () => { p.text.replaceChildren(); p.candidates.replaceChildren(); p.body = null; } });
   const saveLabel = el("label", { title: "サーバーの data フォルダに保存します。他の人の交信が含まれるので公開しないでください" }, p.save, " ファイルに保存");
   p.options = {};
   const selects = Object.entries(state.options).map(([key, o]) => {
@@ -692,7 +695,7 @@ function pluginPanel(state) {
     return el("label", {}, `${o.title} `, sel);
   });
   $("plugins").append(el("div", { className: "plugin" },
-    el("div", { className: "row" }, el("label", {}, p.on, " ", p.title), ...selects, ...p.buttons, p.stop, saveLabel, clear, p.info), p.error, p.text));
+    el("div", { className: "row" }, el("label", {}, p.on, " ", p.title), ...selects, ...p.buttons, p.stop, saveLabel, clear, p.info), p.error, p.candidates, p.text));
   const change = async (body) => {
     try { pluginState(p, await api("PATCH", `/api/plugins/${p.name}`, body)); } catch (e) { p.error.textContent = e.message; }
   };
@@ -745,7 +748,10 @@ function pluginEvent(p, ev) {
     ].filter(Boolean).join("、");
   } else if (ev.type === "start") {
     const at = new Date(ev.at).toLocaleTimeString("ja-JP");
+    p.candidates.replaceChildren();
     pluginAppend(p, `${at} ${ev.receiver} ${ev.freq_khz} kHz ${ev.mode.toUpperCase()}`, "head");
+  } else if (ev.type === "candidate") { // 確定した文字ではないので、文字の流れには混ぜない
+    p.candidates.textContent = `候補: ${ev.call}（${ev.copies}回分から、${new Date(ev.at).toLocaleTimeString("ja-JP")}）`;
   } else if (ev.type === "text") pluginAppend(p, ev.text);
 }
 
