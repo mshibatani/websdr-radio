@@ -69,6 +69,7 @@ class Symbol:
     evidence: float  # 短点・長点1つあたりの確からしさ
     gap: float | None = None  # 直前の文字との間（短点の何倍か）。最初の文字では None
     usual_gap: float = 3.0  # この人のふだんの文字の間
+    weakest: float = 0.0  # 一番聞き取りにくい短点・長点の、短点1つ分の長さあたりの確からしさ
 
 
 def _log_i0(x: np.ndarray) -> np.ndarray:
@@ -713,7 +714,11 @@ class CwDecoder:
         self._last_end = end
         first = max(0, marks[0][0] - 1)
         e = self._evidence(first, end, self._unit)
-        evidence = float(np.mean([e[b - first - 1, b - a - 1] for a, b in marks]))
+        each = [float(e[b - first - 1, b - a - 1]) for a, b in marks]
+        evidence = float(np.mean(each))
+        weakest = min(
+            v / (3 if s == "-" else 1) for s, v in zip(code, each, strict=True)
+        )
         if self._after_char:
             self._gaps.append(min(14.0, (marks[0][0] - self._begin) / self._unit))
             del self._gaps[:-24]
@@ -737,7 +742,7 @@ class CwDecoder:
         if len(self._gaps) >= GAPS_KNOWN:
             self._gap = float(np.clip(np.quantile(self._gaps, 0.35), GAP_MIN, 10))
         self._word_sent = False
-        return [Symbol(code, end / FRAME_RATE, evidence, gap, usual)]
+        return [Symbol(code, end / FRAME_RATE, evidence, gap, usual, weakest)]
 
     def _reread(self) -> None:
         """まだ確定していない分を、今の速度で読み直す。"""

@@ -749,22 +749,34 @@ function pluginEvent(p, ev) {
   } else if (ev.type === "start") {
     const at = new Date(ev.at).toLocaleTimeString("ja-JP");
     p.candidates.replaceChildren();
-    pluginAppend(p, `${at} ${ev.receiver} ${ev.freq_khz} kHz ${ev.mode.toUpperCase()}`, "head");
+    pluginAppend(p, [`${at} ${ev.receiver} ${ev.freq_khz} kHz ${ev.mode.toUpperCase()}`], "head");
   } else if (ev.type === "candidate") { // 確定した文字ではないので、文字の流れには混ぜない
     p.candidates.textContent = `候補: ${ev.call}（${ev.copies}回分から、${new Date(ev.at).toLocaleTimeString("ja-JP")}）`;
-  } else if (ev.type === "text") pluginAppend(p, ev.text);
+  } else if (ev.type === "text") pluginAppend(p, ev.chars ? ev.chars.map(shaded) : [ev.text]);
 }
 
-function pluginAppend(p, text, cls) {
+// 聞き取りにくかった文字ほど薄くする。sure は正しく読めた見込み（0〜1）、読んだ文字でなければ null
+const SURE_FULL = 0.97, SURE_FAINT = 0.4, FAINTEST = 0.3; // この見込み以上は普通の濃さ、この見込み以下は一番薄い
+function shaded([text, sure]) {
+  if (sure == null || sure >= SURE_FULL) return text;
+  const e = document.createElement("span");
+  e.textContent = text;
+  e.title = `正しく読めた見込み 約${Math.round(sure * 100)}%`;
+  e.style.opacity = (FAINTEST + (0.85 - FAINTEST) * Math.max(0, sure - SURE_FAINT) / (SURE_FULL - SURE_FAINT)).toFixed(2);
+  return e;
+}
+
+// parts は文字列か要素の並び
+function pluginAppend(p, parts, cls) {
   const bottom = p.text.scrollTop + p.text.clientHeight >= p.text.scrollHeight - 8; // 上を読み返しているときは動かさない
   if (cls || !p.body) {
     const div = document.createElement("div");
     if (cls) div.className = cls;
     p.text.append(div);
     p.body = cls ? null : div;
-    div.textContent = text;
+    div.append(...parts);
     while (p.text.childElementCount > PLUGIN_TEXT_KEEP) p.text.firstElementChild.remove();
-  } else p.body.append(text);
+  } else p.body.append(...parts);
   if (bottom) p.text.scrollTop = p.text.scrollHeight;
 }
 

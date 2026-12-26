@@ -323,6 +323,52 @@ def test_known_words_help_only_the_spaces(cw):
     assert text("TNZ", "FEB", gap=6.0) == "TNZ FEB"
 
 
+
+# ---------------------------------------------------------------- 文字ごとの確からしさ
+
+
+def chars_of(events):
+    return [c for e in events if e["type"] == "text" for c in e["chars"]]
+
+
+def test_chars_make_up_the_text(cw):
+    events = play(cw, keyed(codes_of(cw, QSO), snr=20))
+    assert "".join(text for text, _ in chars_of(events)).strip() == text_of(events)
+    assert all((sure is None) == (text == " ") for text, sure in chars_of(events))
+    assert min(sure for _, sure in chars_of(events) if sure is not None) > 0.95
+
+
+def test_misread_characters_look_less_sure(cw):
+    """とても弱い信号では見込みが下がり、強い信号では下がらない。"""
+
+    def mean(snr):
+        events = play(cw, keyed(codes_of(cw, QSO), snr=snr, jitter=0.08))
+        return np.mean([sure for _, sure in chars_of(events) if sure is not None])
+
+    assert mean(10) > 0.97
+    assert mean(-4) < 0.85
+
+
+def test_sure_of_voiced_kana_and_reread(cw):
+    t = cw.script.Transcriber("wabun")
+    ka, ga_mark = codes_of(cw, "カ゛", "WABUN")
+    assert t.add_pieces(ka, sure=0.9) == []
+    assert t.add_pieces(ga_mark, sure=0.4) == [("ガ", 0.4)]
+    # 和文に切り替わって読み直した文字は、元の符号の見込みを引き継ぐ
+    t, pieces = cw.script.Transcriber("auto"), []
+    for i, code in enumerate(codes_of(cw, "アリマスノテシタ" * 3, "WABUN")):
+        pieces += t.add_pieces(code, sure=i / 100)
+    pieces += t.flush_pieces()
+    assert t.script == "wabun"
+    mark = next(i for i, (text, _) in enumerate(pieces) if "〔和文〕" in text)
+    assert pieces[mark][1] is None
+    after = pieces[mark + 1 :]
+    assert "".join(text for text, _ in after) in "アリマスノテシタ" * 3
+    assert [sure for _, sure in after] == [
+        (24 - len(after) + i) / 100 for i in range(len(after))
+    ]
+
+
 # ---------------------------------------------------------------- 繰り返しからの候補
 
 

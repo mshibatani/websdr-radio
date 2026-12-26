@@ -14,6 +14,9 @@ SWITCH = 5.0  # これだけ差がついたら切り替える
 OTHER_SCRIPT = 0.05  # 今と違う種類の文字の出やすさ（%）
 REREAD = 24  # 切り替えたときに、読み直して付け足す文字数の上限
 
+# (文字, 正しく読めた見込み) の並び。空白や〔和文〕のように、読んだ文字ではないものは None
+Pieces = list[tuple[str, float | None]]
+
 _MARKS = {"゛": "\u3099", "゜": "\u309a"}
 _MARK_CODES = frozenset(code for code, ch in WABUN.items() if ch in _MARKS)
 
@@ -28,30 +31,33 @@ class _Kana:
     """濁点が続くかもしれないので、付けられる文字だけ次の符号まで待つ（確定後は書き換えないため）。"""
 
     def __init__(self) -> None:
-        self.held = ""
+        self.held: Pieces = []  # 待っている文字（なければ空）
 
-    def add(self, ch: str) -> str:
-        if ch in _MARKS and self.held:
-            joined = _compose(self.held, ch)
-            self.held, held = "", self.held
-            return joined or held + ch
-        out, self.held = self.held, ""
+    def add(self, ch: str, sure: float | None) -> Pieces:
+        out = self.flush()
+        if ch in _MARKS and out:
+            base, base_sure = out[0]
+            joined = _compose(base, ch)
+            if joined is None:
+                return [*out, (ch, sure)]
+            known = [s for s in (base_sure, sure) if s is not None]
+            return [(joined, min(known, default=None))]
         if len(ch) == 1 and any(_compose(ch, m) for m in _MARKS):
-            self.held = ch
+            self.held = [(ch, sure)]
             return out
-        return out + ch
+        return [*out, (ch, sure)]
 
-    def flush(self) -> str:
-        out, self.held = self.held, ""
+    def flush(self) -> Pieces:
+        out, self.held = self.held, []
         return out
 
 
-def _read(code: str, script: str, kana: _Kana) -> str:
+def _read(code: str, sure: float | None, script: str, kana: _Kana) -> Pieces:
     if not code:
-        return kana.flush() + " "
+        return [*kana.flush(), (" ", None)]
     if script == "latin":
-        return LATIN.get(code, UNKNOWN)
-    return kana.add(WABUN.get(code, UNKNOWN))
+        return [(LATIN.get(code, UNKNOWN), sure)]
+    return kana.add(WABUN.get(code, UNKNOWN), sure)
 
 
 def code_weights(script: str, auto: bool) -> dict[str, float]:
@@ -72,7 +78,8 @@ class Transcriber:
         self._auto = True
         self._kana = _Kana()
         self._score = 0.0  # 正なら和文らしい
-        self._recent: list[str] = []  # 今の種類に切り替わってからの符号
+        # 今の種類に切り替わってからの (符号, 正しく読めた見込み)
+        self._recent: list[tuple[str, float | None]] = []
         self._word = ""  # 今の語のここまでの文字（欧文のとき、語の区切りを決めるため）
         self.choose(choice)
 
@@ -88,17 +95,27 @@ class Transcriber:
         return code_weights(self.script, self._auto)
 
     def add(self, code: str, gap: float | None = None, usual_gap: float = 3.0) -> str:
-        """gap は直前の文字との間、usual_gap はふだんの文字の間（どちらも短点の何倍か）。"""
+        """add_pieces の、文字だけを返す版。"""
+        return "".join(text for text, _ in self.add_pieces(code, gap, usual_gap))
+
+    def add_pieces(
+        self,
+        code: str,
+        gap: float | None = None,
+        usual_gap: float = 3.0,
+        sure: float | None = None,
+    ) -> Pieces:
+        """gap は直前の文字との間、usual_gap はふだんの文字の間（どちらも短点の何倍か）。sure は正しく読めた見込み。"""
         if not code:
             self._word = ""
-            return self._add("")
-        out = ""
+            return self._add("", None)
+        out: Pieces = []
         if gap is not None and self._word and self._is_break(code, gap, usual_gap):
             self._word = ""
-            out = self._add("")
+            out = self._add("", None)
         text = LATIN.get(code, UNKNOWN)
         self._word = text if len(text) > 1 else self._word + text
-        return out + self._add(code)
+        return out + self._add(code, sure)
 
     def _is_break(self, code: str, gap: float, usual_gap: float) -> bool:
         if self.script == "latin":
@@ -108,15 +125,15 @@ class Transcriber:
             MIN_UNITS, WABUN_BREAK * usual_gap
         )
 
-    def _add(self, code: str) -> str:
+    def _add(self, code: str, sure: float | None) -> Pieces:
         if self._auto and code == HORE:
-            return self._switch("wabun", 6.0) + "〔和文〕"
+            return [*self._switch("wabun", 6.0), ("〔和文〕", None)]
         if self._auto and code == RATA and self.script == "wabun":
-            return self._switch("latin", -6.0) + "〔欧文〕"
-        out = _read(code, self.script, self._kana)
+            return [*self._switch("latin", -6.0), ("〔欧文〕", None)]
+        out = _read(code, sure, self.script, self._kana)
         if not self._auto:
             return out
-        self._recent = [*self._recent, code][-REREAD:]
+        self._recent = [*self._recent, (code, sure)][-REREAD:]
         if code:
             gain = math.log(WABUN_FREQ.get(code, FLOOR) / LATIN_FREQ.get(code, FLOOR))
             self._score = max(
@@ -126,23 +143,28 @@ class Transcriber:
         if (self._score > SWITCH) if other == "wabun" else (self._score < -SWITCH):
             # 出した文字は書き換えず、読み違えていた分を読み直して付け足す
             # 欧文のつもりで濁点の前に入れた空白は、読み直すときに除く
-            following = [*self._recent[1:], None]
+            following = [*(c for c, _ in self._recent[1:]), None]
             recent = [
-                c
-                for c, after in zip(self._recent, following, strict=True)
+                (c, s)
+                for (c, s), after in zip(self._recent, following, strict=True)
                 if c or after not in _MARK_CODES
             ]
             name = "和文" if other == "wabun" else "欧文"
             out += self._switch(other, self._score)
             # 最後の文字に濁点が続くかもしれないので、保留は残しておく
-            again = "".join(_read(c, other, self._kana) for c in recent).lstrip()
-            out += f"\n〔{name}〕{again}"
+            again = [p for c, s in recent for p in _read(c, s, other, self._kana)]
+            while again and again[0][0] == " ":
+                del again[0]
+            out += [(f"\n〔{name}〕", None), *again]
         return out
 
-    def _switch(self, script: str, score: float) -> str:
+    def _switch(self, script: str, score: float) -> Pieces:
         out = self._kana.flush()
         self.script, self._score, self._recent = script, score, []
         return out
 
     def flush(self) -> str:
+        return "".join(text for text, _ in self.flush_pieces())
+
+    def flush_pieces(self) -> Pieces:
         return self._kana.flush()

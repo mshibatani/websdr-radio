@@ -11,6 +11,14 @@ from .script import Transcriber
 STATUS_SECONDS = 1.0
 
 
+def _sure(weakest: float) -> float:
+    """1文字の中で一番聞き取りにくい短点・長点から、その文字を正しく読めた見込み（0〜1）を求める。
+
+    係数は、正解のわかっている合成信号の約6,900文字に合わせた（docs/specs/plugins-cw.md「文字ごとの確からしさ」）。
+    """
+    return float(1 / (1 + np.exp(3.39 - 2.30 * np.log(max(1.0, weakest)))))
+
+
 class CwPlugin:
     title = "CW解読"
     modes = {"cw": True, "usb": False, "lsb": False}
@@ -113,19 +121,24 @@ class CwPlugin:
             self._decoder.set_weights(self._weights)
 
     def _events(self, symbols, final: bool) -> list[dict]:
-        text = "".join(self._text.add(s.code, s.gap, s.usual_gap) for s in symbols)
+        pieces = []
+        for s in symbols:
+            sure = round(_sure(s.weakest), 2) if s.code else None
+            pieces += self._text.add_pieces(s.code, s.gap, s.usual_gap, sure)
         self._use_script()
         if final:
-            text += self._text.flush()
-        if not text:
+            pieces += self._text.flush_pieces()
+        if not pieces:
             return []
-        scores = [s.evidence for s in symbols if s.code]
-        event = {"type": "text", "text": text, "script": self._text.script}
+        event = {
+            "type": "text",
+            "text": "".join(text for text, _ in pieces),
+            "chars": [[text, sure] for text, sure in pieces],
+            "script": self._text.script,
+        }
+        scores = [sure for _, sure in pieces if sure is not None]
         if scores:
-            # 確からしさ 6（出力する下限）で 0、強い信号で 1 に近づく
-            event["confidence"] = round(
-                float(1 - np.exp(-max(0.0, np.mean(scores) - 6) / 20)), 2
-            )
+            event["confidence"] = round(float(np.mean(scores)), 2)
         if self._decoder.wpm is not None:
             event["wpm"] = self._decoder.wpm
         if self._decoder.tone_hz is not None:
