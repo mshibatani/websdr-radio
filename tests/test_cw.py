@@ -30,6 +30,7 @@ def keyed(
     tail=1.5,
     squeeze=None,
     fade=0.0,
+    fade_hz=0.3,
 ):
     """符号の並び（空文字列は語の区切り）を音にする。snr は500 Hz幅の雑音に対する、キーを押している間の信号（dB）。"""
     rng = np.random.default_rng(seed)
@@ -52,7 +53,7 @@ def keyed(
     ramp = np.hanning(int(0.006 * FS))
     key = np.convolve(key, ramp / ramp.sum(), "same")
     key *= 10 ** (
-        -fade / 20 * (0.5 - 0.5 * np.cos(2 * np.pi * 0.3 * np.arange(n) / FS))
+        -fade / 20 * (0.5 - 0.5 * np.cos(2 * np.pi * fade_hz * np.arange(n) / FS))
     )
     x = key * np.sin(2 * np.pi * tone * np.arange(n) / FS) * np.sqrt(2)
     x += rng.normal(0, np.sqrt(10 ** (-snr / 10) * FS / 1000), n)
@@ -139,6 +140,24 @@ def test_slow_with_wide_gaps(cw, wpm, gap):
         speeds.append(decoder.wpm)
     settled = speeds[int(6 * FS / 512) :]
     assert min(settled) > 0.7 * wpm
+
+
+@pytest.mark.parametrize("wpm", [12, 20])
+def test_fast_fading(cw, wpm):
+    """1秒ごとに 12 dB 弱まる速い波でも、弱まった音を落とさない。"""
+    errors = [
+        error_rate(
+            QSO,
+            text_of(
+                play(
+                    cw,
+                    keyed(codes_of(cw, QSO), wpm=wpm, seed=seed, fade=12, fade_hz=1),
+                )
+            ),
+        )
+        for seed in (1, 2, 3)
+    ]
+    assert np.mean(errors) <= 0.02
 
 
 def test_other_station_at_another_speed(cw):
