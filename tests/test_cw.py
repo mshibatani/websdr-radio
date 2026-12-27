@@ -241,6 +241,42 @@ def test_wide_gap_before_a_voiced_mark(cw):
         assert text.endswith("アリガトウゴザイマス ドウゾ")
 
 
+def run_on(cw, text):
+    """濁点を、文字の中と同じ間で前の文字に続けて打つ。"""
+    return {i: 1 for i, ch in enumerate(text[1:]) if ch == "゛"}
+
+
+@pytest.mark.parametrize("snr", [12, 2])
+def test_voiced_mark_run_on(cw, snr):
+    # デ（.-.--..）を ロホ（.-.- -..）と読まない
+    kana = "アリカ゛トウコ゛サ゛イマス テンキハ ハレ テ゛ス サムイノテ゛ス ト゛ウソ゛"
+    audio = keyed(
+        codes_of(cw, kana, "WABUN"), wpm=18, snr=snr, squeeze=run_on(cw, kana)
+    )
+    want = "アリガトウゴザイマス テンキハ ハレ デス サムイノデス ドウゾ"
+    assert text_of(play(cw, audio, choice="wabun")) == want
+
+
+def test_run_on_codes_do_not_hide_other_letters(cw):
+    tables = sys.modules[f"{cw.__name__}.tables"]
+    # ダ＝ハ、ボ＝6 は今までどおり。間を空けて打った ロホ や イヱ は デ にしない
+    assert "-..." not in tables.VOICED and "-...." not in tables.VOICED
+    assert not set(tables.VOICED) & set(tables.WABUN)
+    kana = "イロホ ソロホ イヱ ナフキン ワカレ"
+    audio = keyed(codes_of(cw, kana, "WABUN"), wpm=18, snr=12)
+    assert text_of(play(cw, audio, choice="wabun")) == kana
+
+
+def test_run_on_codes_are_only_for_wabun(cw):
+    tables = sys.modules[f"{cw.__name__}.tables"]
+    for auto in (True, False):
+        latin = cw.script.code_weights("latin", auto)
+        assert not (set(tables.VOICED) - set(tables.LATIN)) & set(latin)
+        assert set(tables.VOICED) <= set(cw.script.code_weights("wabun", auto))
+    t = cw.script.Transcriber("wabun")
+    assert t.add_pieces(".-.--..", sure=0.7) == [("デ", 0.7)]
+
+
 def test_partner_on_another_tone(cw):
     # 相手局は音程が少し違う。交代した直後の文字も読む
     a = keyed(codes_of(cw, "CQ DE JA1ZZZ K"), snr=15, tone=480, tail=0.8)

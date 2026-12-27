@@ -5,7 +5,18 @@ from __future__ import annotations
 import math
 import unicodedata
 
-from .tables import FLOOR, HORE, LATIN, LATIN_FREQ, RATA, UNKNOWN, WABUN, WABUN_FREQ
+from .tables import (
+    FLOOR,
+    HORE,
+    LATIN,
+    LATIN_FREQ,
+    RATA,
+    UNKNOWN,
+    VOICED,
+    VOICED_FREQ,
+    WABUN,
+    WABUN_FREQ,
+)
 from .words import MIN_UNITS, WABUN_BREAK, is_break
 
 DECAY = 0.93  # 古い文字ほど軽くみる
@@ -57,6 +68,9 @@ def _read(code: str, sure: float | None, script: str, kana: _Kana) -> Pieces:
         return [*kana.flush(), (" ", None)]
     if script == "latin":
         return [(LATIN.get(code, UNKNOWN), sure)]
+    if code in VOICED:  # 濁点を続けて打った文字。元の文字と濁点に分けて渡す
+        base, mark = VOICED[code]
+        return [*kana.add(WABUN[base], sure), *kana.add(WABUN[mark], sure)]
     return kana.add(WABUN.get(code, UNKNOWN), sure)
 
 
@@ -65,6 +79,8 @@ def code_weights(script: str, auto: bool) -> dict[str, float]:
     main, other = (
         (LATIN_FREQ, WABUN_FREQ) if script == "latin" else (WABUN_FREQ, LATIN_FREQ)
     )
+    if script == "wabun":
+        main = {**main, **VOICED_FREQ}
     if not auto:
         return dict(main)
     return {**dict.fromkeys([*other, HORE, RATA], OTHER_SCRIPT), **main}
@@ -135,7 +151,8 @@ class Transcriber:
             return out
         self._recent = [*self._recent, (code, sure)][-REREAD:]
         if code:
-            gain = math.log(WABUN_FREQ.get(code, FLOOR) / LATIN_FREQ.get(code, FLOOR))
+            kana = VOICED.get(code, (code,))[0]
+            gain = math.log(WABUN_FREQ.get(kana, FLOOR) / LATIN_FREQ.get(code, FLOOR))
             self._score = max(
                 -LIMIT, min(LIMIT, self._score * DECAY + max(-3.0, min(3.0, gain)))
             )

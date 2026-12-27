@@ -52,3 +52,15 @@ def _by_code(table: dict[str, str], freq: dict[str, float]) -> dict[str, float]:
 LATIN_FREQ = _by_code(LATIN, _LATIN_FREQ)
 WABUN_FREQ = _by_code(WABUN, _WABUN_FREQ)
 FLOOR = _FLOOR
+
+# 濁点を、間を空けずに前の文字へ続けて打ったもの（デ = .-.--..）。符号 → (元の文字, 濁点)。
+# ほかの文字と同じ符号になるもの（ダ＝ハ、ボ＝6 など）は区別できないので入れない
+_DAKUTEN = ".."
+VOICED = {
+    code + _DAKUTEN: (code, _DAKUTEN)
+    for code, ch in WABUN.items()
+    if ch in "カキクケコサシスセソタチツテトハヒフヘホ" and code + _DAKUTEN not in WABUN
+}
+# 元の文字に対する出やすさ。大きくすると、つながって打たれたほかの文字まで濁点と読みやすくなる
+_RUN_ON = 1e-4
+VOICED_FREQ = {code: _RUN_ON * WABUN_FREQ[base] for code, (base, _) in VOICED.items()}
