@@ -48,7 +48,7 @@
             font-size: .8rem; padding: 1px 5px; border-radius: 3px; white-space: nowrap; display: none; }
   .plugin { border: 1px solid #8884; border-radius: 6px; padding: 8px 12px; margin: 10px 0; }
   .plugin .row { margin: 0; }
-  .plugin-text { height: 8em; overflow: auto; margin-top: 6px; padding: 6px 8px; background: #8881; border-radius: 4px;
+  .plugin-text { height: 8em; overflow: auto; overflow-anchor: none; margin-top: 6px; padding: 6px 8px; background: #8881; border-radius: 4px;
     font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   .plugin-text .head { color: var(--muted); font-size: .8rem; }
   .plugin-candidates { margin-top: 6px; font-family: ui-monospace, monospace; }
@@ -660,7 +660,8 @@ async function loadRecordings() {
 // ---------------------------------------------------------------- 解析プラグイン（CW解読など）
 // 結果を受け取っている間は「聴いている人」に数えられるので、ウォーターフォールと同じく、画面が見えている間だけつなぐ
 const plugins = [];
-const PLUGIN_TEXT_KEEP = 200; // 画面に残す区切り（周波数などの見出しごと）の数
+const PLUGIN_KEEP_MS = 10 * 60e3; // 画面に残す長さ。もっと残したいときは「ファイルに保存」を使う
+const PLUGIN_CHUNK_MS = 30e3; // この長さごとに1つにまとめ、古いものからまとめて消す
 
 async function loadPlugins() {
   const data = await api("GET", "/api/plugins").catch(() => ({ plugins: [] }));
@@ -670,7 +671,7 @@ async function loadPlugins() {
 
 function pluginPanel(state) {
   const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
-  const p = { name: state.name, sock: null, lastId: 0, body: null, listens: state.listens, pressing: false };
+  const p = { name: state.name, sock: null, lastId: 0, listens: state.listens, pressing: false };
   p.on = el("input", { type: "checkbox" });
   p.save = el("input", { type: "checkbox" });
   p.title = el("span");
@@ -685,7 +686,7 @@ function pluginPanel(state) {
   }
   p.text = el("div", { className: "plugin-text" });
   p.candidates = el("div", { className: "plugin-candidates" });
-  const clear = el("button", { textContent: "消す", onclick: () => { p.text.replaceChildren(); p.candidates.replaceChildren(); p.body = null; } });
+  const clear = el("button", { textContent: "消す", onclick: () => { p.text.replaceChildren(); p.candidates.replaceChildren(); } });
   const saveLabel = el("label", { title: "サーバーの data フォルダに保存します。他の人の交信が含まれるので公開しないでください" }, p.save, " ファイルに保存");
   p.options = {};
   const selects = Object.entries(state.options).map(([key, o]) => {
@@ -749,10 +750,10 @@ function pluginEvent(p, ev) {
   } else if (ev.type === "start") {
     const at = new Date(ev.at).toLocaleTimeString("ja-JP");
     p.candidates.replaceChildren();
-    pluginAppend(p, [`${at} ${ev.receiver} ${ev.freq_khz} kHz ${ev.mode.toUpperCase()}`], "head");
+    pluginAppend(p, [`${at} ${ev.receiver} ${ev.freq_khz} kHz ${ev.mode.toUpperCase()}`], ev.at, "head");
   } else if (ev.type === "candidate") { // 確定した文字ではないので、文字の流れには混ぜない
     p.candidates.textContent = `候補: ${ev.call}（${ev.copies}回分から、${new Date(ev.at).toLocaleTimeString("ja-JP")}）`;
-  } else if (ev.type === "text") pluginAppend(p, ev.chars ? ev.chars.map(shaded) : [ev.text]);
+  } else if (ev.type === "text") pluginAppend(p, ev.chars ? ev.chars.map(shaded) : [ev.text], ev.at);
 }
 
 // 聞き取りにくかった文字ほど薄くする。sure は正しく読めた見込み（0〜1）、読んだ文字でなければ null
@@ -768,18 +769,33 @@ function shaded([text, sure]) {
   return e;
 }
 
-// parts は文字列か要素の並び
-function pluginAppend(p, parts, cls) {
+// parts は文字列か要素の並び、at はサーバーでの時刻
+function pluginAppend(p, parts, at, cls) {
+  const now = Date.parse(at);
   const bottom = p.text.scrollTop + p.text.clientHeight >= p.text.scrollHeight - 8; // 上を読み返しているときは動かさない
-  if (cls || !p.body) {
-    const div = document.createElement("div");
-    if (cls) div.className = cls;
-    p.text.append(div);
-    p.body = cls ? null : div;
-    div.append(...parts);
-    while (p.text.childElementCount > PLUGIN_TEXT_KEEP) p.text.firstElementChild.remove();
-  } else p.body.append(...parts);
-  if (bottom) p.text.scrollTop = p.text.scrollHeight;
+  const last = p.text.lastElementChild;
+  if (!cls && last && last.className === "chunk" && now - last.at < PLUGIN_CHUNK_MS) last.append(...parts);
+  else {
+    const e = document.createElement(cls ? "div" : "span");
+    e.className = cls || "chunk";
+    e.at = now;
+    e.append(...parts);
+    p.text.append(e);
+  }
+  const height = p.text.scrollHeight;
+  pluginTrim(p.text, now - PLUGIN_KEEP_MS);
+  p.text.scrollTop = bottom ? p.text.scrollHeight : p.text.scrollTop - (height - p.text.scrollHeight);
+}
+
+// before より古い文字を消す。見出しは、その下の文字がなくなってから消す
+function pluginTrim(box, before) {
+  for (let e = box.firstElementChild; e && e.at < before;) {
+    const next = e.nextElementSibling;
+    if (e.className !== "head") e.remove();
+    else if (next && next.className === "head") e.remove();
+    else if (!next || next.at >= before) break;
+    e = next;
+  }
 }
 
 function syncPlugins() {
