@@ -7,6 +7,7 @@ import numpy as np
 from .decoder import CwDecoder
 from .repeat import FINISH_S, RepeatFinder
 from .script import Transcriber
+from .stations import Stations
 
 STATUS_SECONDS = 1.0
 
@@ -44,6 +45,7 @@ class CwPlugin:
         self._decoder: CwDecoder | None = None
         self._repeat = False
         self._finder: RepeatFinder | None = None
+        self._stations = Stations()
         self._text = Transcriber()
         self._weights = self._text.weights
 
@@ -66,6 +68,7 @@ class CwPlugin:
         # 音の高さの範囲。LSB ではパスバンドが負の値になる
         edges = sorted((abs(stream.low_cut), abs(stream.high_cut)))
         low = max(150.0, edges[0] if stream.low_cut * stream.high_cut > 0 else 0)
+        self._stations = Stations()
         self._text = Transcriber(self._choice)
         self._weights = self._text.weights
         self._decoder = CwDecoder(
@@ -121,29 +124,49 @@ class CwPlugin:
             self._decoder.set_weights(self._weights)
 
     def _events(self, symbols, final: bool) -> list[dict]:
-        pieces = []
+        runs: list[tuple[int, list]] = []  # (局の番号, 文字の並び)。局が変わるごとに分ける
+
+        def put(pieces) -> None:
+            if not pieces:
+                return
+            if not runs or runs[-1][0] != self._stations.current:
+                runs.append((self._stations.current, []))
+            runs[-1][1].extend(pieces)
+
         for s in symbols:
-            sure = round(_sure(s.weakest), 2) if s.code else None
-            pieces += self._text.add_pieces(s.code, s.gap, s.usual_gap, sure)
+            sure = _sure(s.weakest) if s.code else None
+            if s.code and s.tone_hz is not None:
+                before = self._stations.current
+                if self._stations.add(s.tone_hz, s.mark_s, sure) != before:
+                    # 濁点を待っている文字は、前の局のものとして出す
+                    now, self._stations.current = self._stations.current, before
+                    put(self._text.flush_pieces())
+                    self._stations.current = now
+            sure = None if sure is None else round(sure, 2)
+            put(self._text.add_pieces(s.code, s.gap, s.usual_gap, sure))
         self._use_script()
         if final:
-            pieces += self._text.flush_pieces()
-        if not pieces:
-            return []
+            put(self._text.flush_pieces())
+        return [self._text_event(station, pieces) for station, pieces in runs]
+
+    def _text_event(self, station: int, pieces) -> dict:
+        """同じ局の、続きの文字。"""
         event = {
             "type": "text",
             "text": "".join(text for text, _ in pieces),
             "chars": [[text, sure] for text, sure in pieces],
             "script": self._text.script,
+            "station": station,
         }
         scores = [sure for _, sure in pieces if sure is not None]
         if scores:
             event["confidence"] = round(float(np.mean(scores)), 2)
         if self._decoder.wpm is not None:
             event["wpm"] = self._decoder.wpm
-        if self._decoder.tone_hz is not None:
-            event["tone_hz"] = round(self._decoder.tone_hz, 1)
-        return [event]
+        tone = self._stations.tone_of(station)
+        if tone is not None:
+            event["tone_hz"] = round(tone, 1)
+        return event
 
     def _status(self) -> dict:
         d = self._decoder

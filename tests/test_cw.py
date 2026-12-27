@@ -491,3 +491,61 @@ def test_repeat_failure_does_not_stop_decoding(cw, monkeypatch):
     events = play_repeat(cw, audio)
     assert text_of(events) == "CQ DE JA1XYZ JA1XYZ K"
     assert calls_of(events) == []
+
+
+# ---------------------------------------------------------------- 局の見分け
+
+
+def by_station(events):
+    """続いている同じ局の文字をまとめた [(局の番号, 文字)]。"""
+    out = []
+    for e in events:
+        if e["type"] == "text":
+            if out and out[-1][0] == e["station"]:
+                out[-1][1] += e["text"]
+            else:
+                out.append([e["station"], e["text"]])
+    return [(n, text.strip()) for n, text in out if text.strip()]
+
+
+@pytest.mark.parametrize("other", [515, 460, 620])
+def test_stations_are_told_apart_by_tone(cw, other):
+    a = keyed(codes_of(cw, "CQ DE JA1ZZZ K"), snr=15, tone=500, tail=0.8)
+    b = keyed(codes_of(cw, "JA1ZZZ DE 7K1QQQ K"), snr=15, tone=other, lead=0.5, seed=2)
+    c = keyed(codes_of(cw, "R 7K1QQQ DE JA1ZZZ"), snr=15, tone=500, lead=0.5, seed=3)
+    events = play(cw, np.concatenate([a, b, c]))
+    assert by_station(events) == [
+        (1, "CQ DE JA1ZZZ K"),
+        (2, "JA1ZZZ DE 7K1QQQ K"),
+        (1, "R 7K1QQQ DE JA1ZZZ"),
+    ]
+    tones = {e["station"]: e["tone_hz"] for e in events if e["type"] == "text"}
+    assert tones == {1: pytest.approx(500, abs=2), 2: pytest.approx(other, abs=2)}
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [{"snr": 15}, {"snr": 3}, {"wpm": 35, "snr": 6}, {"snr": 12, "fade": 15}],
+)
+def test_one_station_stays_one(cw, condition):
+    events = play(cw, keyed(codes_of(cw, f"{QSO} {QSO}"), jitter=0.12, **condition))
+    assert {e["station"] for e in events if e["type"] == "text"} == {1}
+
+
+def test_station_numbers(cw):
+    s = sys.modules["websdr_radio_plugins_cw.stations"].Stations()
+    assert s.add(500, 0.5, 1) == 1
+    assert s.add(560, 0.06, 1) == 1  # 短点1つだけ、読めたか怪しい文字だけでは決めない
+    assert s.add(560, 0.5, 0.3) == 1
+    assert s.add(560, 0.5, 1) == 2
+    assert s.add(501, 0.06, 1) == 1  # 知っている局には、短い文字でも戻る
+    for i in range(40):  # ゆっくりずれても同じ局
+        assert s.add(500 + i, 0.5, 1) == 1
+    assert [s.add(hz, 0.5, 1) for hz in (700, 750, 800, 850)] == [3, 4, 5, 6]
+    assert s.add(900, 0.5, 1) == 2  # 番号が足りなければ、一番長く聞いていない局のものを使う
+
+
+def test_voiced_mark_waits_only_within_a_station(cw):
+    a = keyed(codes_of(cw, "アメカ", "WABUN"), snr=15, tone=500, tail=0.3)
+    b = keyed(codes_of(cw, "ヌネ", "WABUN"), snr=15, tone=560, lead=0.3, seed=2)
+    assert by_station(play(cw, np.concatenate([a, b]), "wabun")) == [(1, "アメカ"), (2, "ヌネ")]

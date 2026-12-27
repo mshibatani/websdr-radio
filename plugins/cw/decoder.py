@@ -36,6 +36,7 @@ HISTORY_S = 5.0  # 残しておく音声の長さ（まだ確定していない�
 
 TONE_FAST_S = 0.5  # 相手局に交代したかを見る長さ
 TONE_NEAR_HZ = 150.0  # 交信の相手とみなす音程の差
+CHAR_TONE_HZ = 40  # 文字ごとの音程を測るときに、解読に使った音程から離れてよい幅
 
 MARK_SD = 0.20  # 短点・長点の長さの揺れ（対数）
 SPACE_SD = 0.26  # 短点・長点の間の揺れ
@@ -70,6 +71,8 @@ class Symbol:
     gap: float | None = None  # 直前の文字との間（短点の何倍か）。最初の文字では None
     usual_gap: float = 3.0  # この人のふだんの文字の間
     weakest: float = 0.0  # 一番聞き取りにくい短点・長点の、短点1つ分の長さあたりの確からしさ
+    tone_hz: float | None = None  # この文字だけから測った音程
+    mark_s: float = 0.0  # 短点・長点の長さの合計（長いほど tone_hz が正確）
 
 
 def _log_i0(x: np.ndarray) -> np.ndarray:
@@ -742,7 +745,37 @@ class CwDecoder:
         if len(self._gaps) >= GAPS_KNOWN:
             self._gap = float(np.clip(np.quantile(self._gaps, 0.35), GAP_MIN, 10))
         self._word_sent = False
-        return [Symbol(code, end / FRAME_RATE, evidence, gap, usual, weakest)]
+        tone = self._tone_of(marks)
+        mark_s = sum(b - a for a, b in marks) / FRAME_RATE
+        return [
+            Symbol(code, end / FRAME_RATE, evidence, gap, usual, weakest, tone, mark_s)
+        ]
+
+    def _tone_of(self, marks: list[tuple[int, int]]) -> float:
+        """1文字の短点・長点だけから測った音程。局を見分けるのに使う。
+
+        短点・長点ごとに位相が切れてもよいように、1つずつのスペクトルの強さを足して、一番強い所を選ぶ。
+        """
+        used = [hz for frame, hz in self._tones if frame <= marks[-1][1]]
+        base = used[-1] if used else self._tones[0][1]
+        step = max(1, int(self.fs / 1000))
+        offsets = np.arange(-CHAR_TONE_HZ, CHAR_TONE_HZ + 1)
+        power = np.zeros(len(offsets))
+        for a, b in marks:
+            first, last = (int(f * self.fs / FRAME_RATE) for f in (a, b))
+            x = self._audio[max(0, first - self._audio_from) : last - self._audio_from]
+            x = x[: len(x) // step * step]
+            y = x * np.exp(-2j * np.pi * base / self.fs * np.arange(len(x)))
+            y = y.reshape(-1, step).sum(1)
+            t = np.arange(len(y)) * step / self.fs
+            power += np.abs(np.exp(-2j * np.pi * np.outer(offsets, t)) @ y) ** 2
+        i = int(power.argmax())
+        peak = float(offsets[i])
+        if 0 < i < len(offsets) - 1:
+            low, mid, high = power[i - 1 : i + 2]
+            if low + high < 2 * mid:
+                peak += 0.5 * (low - high) / (low - 2 * mid + high)
+        return base + peak
 
     def _reread(self) -> None:
         """まだ確定していない分を、今の速度で読み直す。"""

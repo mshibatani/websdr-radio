@@ -51,6 +51,10 @@
   .plugin-text { height: 8em; overflow: auto; overflow-anchor: none; margin-top: 6px; padding: 6px 8px; background: #8881; border-radius: 4px;
     font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   .plugin-text .head { color: var(--muted); font-size: .8rem; }
+  /* 音程から見分けた局ごとの色。局1は普通の文字の色 */
+  .plugin-text { --st2: #0b5fd0; --st3: #c24a00; --st4: #0a7a3a; --st5: #b0178a; --st6: #7a6200; }
+  @media (prefers-color-scheme: dark) { .plugin-text { --st2: #6cb0ff; --st3: #ff9d4d; --st4: #4fd67f; --st5: #ff7ad1; --st6: #e0c63a; } }
+  .st2 { color: var(--st2); } .st3 { color: var(--st3); } .st4 { color: var(--st4); } .st5 { color: var(--st5); } .st6 { color: var(--st6); }
   .plugin-candidates { margin-top: 6px; font-family: ui-monospace, monospace; }
   .plugin-candidates:empty { display: none; }
   #wf-mode { font-size: .85rem; color: var(--muted); }
@@ -753,7 +757,19 @@ function pluginEvent(p, ev) {
     pluginAppend(p, [`${at} ${ev.receiver} ${ev.freq_khz} kHz ${ev.mode.toUpperCase()}`], ev.at, "head");
   } else if (ev.type === "candidate") { // 確定した文字ではないので、文字の流れには混ぜない
     p.candidates.textContent = `候補: ${ev.call}（${ev.copies}回分から、${new Date(ev.at).toLocaleTimeString("ja-JP")}）`;
-  } else if (ev.type === "text") pluginAppend(p, ev.chars ? ev.chars.map(shaded) : [ev.text], ev.at);
+  } else if (ev.type === "text") {
+    const parts = ev.chars ? ev.chars.map(shaded) : [ev.text];
+    pluginAppend(p, ev.station ? [stationSpan(ev, parts)] : parts, ev.at);
+  }
+}
+
+// 音程の違う局を、違う色で出す。同じ音程に戻れば同じ色に戻る
+function stationSpan(ev, parts) {
+  const e = document.createElement("span");
+  e.className = `st${ev.station}`;
+  if (ev.tone_hz != null) e.title = `局${ev.station}（音の高さ 約${Math.round(ev.tone_hz)} Hz）`;
+  e.append(...parts);
+  return e;
 }
 
 // 聞き取りにくかった文字ほど薄くする。sure は正しく読めた見込み（0〜1）、読んだ文字でなければ null
