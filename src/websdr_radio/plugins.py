@@ -37,7 +37,7 @@ HISTORY = 1000
 # ボタン1回で、あちこちの周波数を聞いてよい回数と時間（公開受信機を自動で動かし続けないため）
 MAX_PROBES = 24
 MAX_SCAN_S = 45.0
-MAX_PROBE_S = 2.0
+MAX_PROBE_S = 3.0
 # 保存するファイルの1行の長さの目安
 LINE_CHARS = 60
 

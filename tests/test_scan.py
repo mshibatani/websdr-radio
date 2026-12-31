@@ -54,7 +54,7 @@ def _answering(source):
 
     async def live(params):
         await tune(params)
-        for _ in range(3):
+        for _ in range(5):  # 読み捨てる分と、1回に聞く上限を足しても足りる長さ
             source.feed(SECOND)
 
     source.tune = live

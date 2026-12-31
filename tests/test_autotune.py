@@ -110,7 +110,7 @@ def test_rows_are_aligned_after_the_view_moves():
 FS = 12000
 
 
-def on_air(signals, dial, low_cut, high_cut, seconds, at=0.0, seed=0):
+def on_air(signals, dial, low_cut, high_cut, seconds, at=0.0, seed=0, gate=None):
     """USB で dial に合わせたときに聞こえる音。signals: (種類, kHz, 雑音より何 dB 強いか)。
 
     強さは、CW と搬送波では500 Hz幅、声では声の幅（2.4 kHz）の雑音との比。声の kHz は下の端。
@@ -118,7 +118,8 @@ def on_air(signals, dial, low_cut, high_cut, seconds, at=0.0, seed=0):
     rng = np.random.default_rng(seed)
     n = int(seconds * FS)
     t = at + np.arange(n) / FS
-    x = rng.normal(0, 1, n)  # 1 Hz あたりの電力は 2/FS
+    x = noise = rng.normal(0, 1, n)  # 1 Hz あたりの電力は 2/FS
+    x = x.copy()
     for kind, khz, snr in signals:
         hz = (khz - dial) * 1000
         if kind in ("cw", "carrier") and not 0 < hz < FS / 2:
@@ -138,13 +139,15 @@ def on_air(signals, dial, low_cut, high_cut, seconds, at=0.0, seed=0):
                 shape = shape[::-1]
             voice = sum(a * np.cos(2 * np.pi * (hz + p) * t + p) for a, p in zip(shape, pitch, strict=True) if 0 < hz + p < FS / 2)
             x += voice * (np.sin(2 * np.pi * 3 * t) > -0.3)
+    if gate is not None:  # 休みのある局。gate(時刻) が真の間だけ鳴る
+        x = noise + (x - noise) * gate(t)
     spectrum_, f = np.fft.rfft(x), np.fft.rfftfreq(n, 1 / FS)
     spectrum_[(f < low_cut) | (f > high_cut)] = 0
     x = np.fft.irfft(spectrum_, n)
     return (x / np.abs(x).max() * 12000).astype("<i2")
 
 
-def scan(plugin, button, freq, mode, signals, seed=0):
+def scan(plugin, button, freq, mode, signals, seed=0, gate=None):
     """探し終えるまで動かす。(答え, 聞いた回数)"""
     low, high = DEFAULT_PASSBANDS[mode]
     steps = plugin.scan(button, StreamInfo(FS, freq, freq, mode, low, high))
@@ -156,7 +159,7 @@ def scan(plugin, button, freq, mode, signals, seed=0):
             return e.value, n
         n += 1
         assert p.mode == "usb" and n < MAX_PROBES
-        heard = Heard(on_air(signals, p.freq_khz, p.low_cut, p.high_cut, p.seconds, n * 1.5, seed * 100 + n), FS)
+        heard = Heard(on_air(signals, p.freq_khz, p.low_cut, p.high_cut, p.seconds, n * 3.7, seed * 100 + n, gate), FS)
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -183,6 +186,33 @@ def test_scan_voice(plugin, seed, offset):
     assert scan(plugin, "down", there, "lsb", signals, seed)[0]["freq_khz"] == pytest.approx(here, abs=0.5)
 
 
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("mode, kind, offset", [("cw", "cw", 0.0), ("usb", "voice", 0.3)])
+def test_scan_finds_a_station_that_pauses(plugin, mode, kind, offset, seed):
+    """語の間や息継ぎで1.5秒黙る局も、通り過ぎない。"""
+    signals = [(kind, 7018 + offset, 20)]
+
+    def gate(t):
+        return (t + seed * 0.4) % 2.4 > 1.5
+
+    answer, _ = scan(plugin, "up", 7000.0, mode, signals, seed, gate)
+    assert answer["freq_khz"] == pytest.approx(7018, abs=0.03 if mode == "cw" else 0.5)
+
+
+def test_scan_continues_from_a_signal_it_had_no_time_to_check(plugin):
+    steps = plugin.scan("up", StreamInfo(FS, 7000.0, 7000.0, "cw", 300, 700))
+    probe = next(steps)
+    for n in range(1, 11):
+        probe = steps.send(Heard(on_air([], probe.freq_khz, 200, 5400, 2.5, seed=n), FS))
+    low = probe.freq_khz + 0.3
+    last = on_air([("cw", low + 2, 20)], probe.freq_khz, 200, 5400, 2.5)
+    with pytest.raises(StopIteration) as end:
+        steps.send(Heard(last, FS))
+    assert end.value.value["freq_khz"] is None
+    again = next(plugin.scan("up", StreamInfo(FS, 7000.0, 7000.0, "cw", 300, 700)))
+    assert again.freq_khz == pytest.approx(probe.freq_khz)
+
+
 def test_scan_ignores_key_clicks_of_a_strong_station(plugin):
     rng = np.random.default_rng(0)
     levels = rng.normal(0, 1, (40, 213)) + 10
@@ -203,9 +233,9 @@ def test_scan_noise_finds_nothing_and_continues(plugin, mode):
     before = 7000.0
     for _ in range(3):  # 押すたびに、前に聞いたところの先から探す
         answer, n = scan(plugin, "up", 7000.0, mode, [])
-        assert answer["freq_khz"] is None and n == 18
+        assert answer["freq_khz"] is None and n == 11
         reached = plugin._resume[3]
-        assert reached > before + 60
+        assert reached > before + 40
         before = reached
     assert scan(plugin, "down", 7000.0, mode, [])[0]["freq_khz"] is None
     assert plugin._resume[3] < 7000  # 向きを変えたら、今の周波数から
@@ -256,13 +286,13 @@ def test_button_with_waterfall_tunes_only_once(client):
         assert not client.post(URL + "up").json()["moved"] and len(source.tuned) == before + 1
 
 
-def make_live(source, signals, stale=0.5):
+def make_live(source, signals, stale=1.0):
     """同調するたびに、その場所の音を送ってくる受信機。始めの stale 秒は、移る前の場所の音が届く。"""
     tune, previous = source.tune, []
 
     async def live(params):
         await tune(params)
-        for p, seconds in ((previous[-1] if previous else params, stale), (params, 1.2)):
+        for p, seconds in ((previous[-1] if previous else params, stale), (params, 3.0)):
             pcm = on_air(signals, p.carrier_khz, p.low_cut, p.high_cut, seconds, seed=len(previous)).tobytes()
             for i in range(0, len(pcm), 4096):
                 source.feed(pcm[i : i + 4096])

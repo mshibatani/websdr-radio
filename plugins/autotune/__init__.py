@@ -13,9 +13,8 @@ WORDS = {"down": "下", "up": "上"}
 # ウォーターフォールがないときは、受信幅を広げて（USB）少しずつ聞いていく
 LOW_HZ, HIGH_HZ = 300, 5300  # 一度に聞く幅
 OVERLAP_KHZ = 1.0  # 隣と重ねる幅（端にかかった信号を見落とさないため）
-LISTEN_S = 0.9
-MAX_STEPS = 18  # ボタン1回で聞く場所の数
-MAX_CHECKS = 6  # 見つけた信号を確かめ直す回数
+LISTEN_S = 2.5  # モールスの語の間や、話の息継ぎに当たっても見落とさない長さ
+MAX_LISTENS = 11  # ボタン1回で聞く回数（確かめ直しを含む）。読み捨てる分を入れて約41秒で、サーバーの上限の45秒に収まる
 SKIP_KHZ = (
     1.0  # 確かめたら違ったとき、続けて飛ばす幅（声の倍音などを1つずつ確かめないため）
 )
@@ -53,17 +52,19 @@ class AutoTunePlugin:
         ):  # 今の局のキークリックを、隣の局と間違えないように、今の局も一緒に聞く
             edge = now + (-0.5 if up else 0.5)
         self._resume = None
-        checks = 0
-        for _ in range(MAX_STEPS):
+        listens = 0
+        while listens < MAX_LISTENS:
             low = edge if up else edge - width
+            listens += 1
             signals = _signals_in((yield _probe(low)), low, stream)
             passed = now
-            while checks < MAX_CHECKS:
-                found = next_signal(signals, passed, up, stream.mode, 0.0)
-                if found is None:
-                    break
+            while (
+                found := next_signal(signals, passed, up, stream.mode, 0.0)
+            ) is not None:
+                if listens >= MAX_LISTENS:  # 確かめる回数が残っていない。次に押したとき、ここから聞き直す
+                    return self._give_up(button, now, stream.mode, edge)
                 # 移る前の音が残っていたり、一瞬の雑音だったりしないか、聞く位置を変えて確かめる
-                checks += 1
+                listens += 1
                 low_again = found.tune_khz - width / 2 + (0.4 if up else -0.4)
                 again = _signals_in((yield _probe(low_again)), low_again, stream)
                 same = [
@@ -75,7 +76,10 @@ class AutoTunePlugin:
                     return _move(max(same, key=lambda s: s.snr_db))
                 passed = found.tune_khz + (SKIP_KHZ if up else -SKIP_KHZ)
             edge += (width - OVERLAP_KHZ) * (1 if up else -1)
-        self._resume = (button, now, stream.mode, edge)
+        return self._give_up(button, now, stream.mode, edge)
+
+    def _give_up(self, button: str, now: float, mode: str, edge: float) -> dict:
+        self._resume = (button, now, mode, edge)
         return _stay(
             f"{WORDS[button]}へ {edge:.0f} kHz まで聞きましたが、信号は見つかりませんでした。"
             "もう一度押すと、その先を探します"
