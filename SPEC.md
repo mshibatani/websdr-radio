@@ -144,13 +144,15 @@ src/websdr_radio/
   policy.py                    節度ルールの純粋関数（R13〜R15の上限計算、無人判定）。時刻は引数で受ける
   audio.py                     リングバッファ、WAV書き出し、ADPCMデコーダ
   sources/
-    base.py                    受信元の抽象（connect / tune / 音声フレームの非同期イテレータ / close）
+    base.py                    受信元の抽象。AudioSource（1本の接続: connect / tune / 音声フレーム / close）と、
+                               Station（接続先: 接続してよいか、終了予定、ウォーターフォールの用意の仕方）
     kiwi/
       protocol.py              メッセージの組み立てと解析（SET/MSG/SNDフレーム）。I/Oなし
       client.py                WebSocket接続、keepalive、音声フレームの受信
       directory.py             公開一覧の取得・解析・キャッシュ、/status の取得
+      station.py               KiwiStation: 公開受信機の決まり（空きの確認、時間上限、ウォーターフォール枠、同じIPの2本目の禁止）
   session.py                   SessionManager: 接続1本の管理、聴取者への配信、録音、
-                               監視タスク（時間上限・無人判定・1分ごとの/status確認）、切断理由
+                               監視タスク（終了予定・無人判定・1分ごとの見直し）、切断理由。受信元の種類は知らず、Station に尋ねる
   api.py                       FastAPIのルート定義、静的ファイルの配信
   __main__.py                  `uv run python -m websdr_radio` で起動
   static/index.html            簡易UI（WebAudioでPCMを再生）

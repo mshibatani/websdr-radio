@@ -19,6 +19,7 @@ from websdr_radio.sources.base import (
     ReceiverBusy,
     ReceiverDown,
 )
+from websdr_radio.sources.kiwi.station import kiwi_stations
 
 PCM = b"\x01\x00" * 1200  # 0.1秒分
 
@@ -28,7 +29,7 @@ def env(tmp_path):
     clock = FakeClock()
     factory = SourceFactory()
     st = FakeStatus(status(users=0, users_max=4))
-    mgr = SessionManager(factory, st, tmp_path / "rec", clock=clock, tick=0.002)
+    mgr = SessionManager(kiwi_stations(factory, st), tmp_path / "rec", clock=clock, tick=0.002)
     yield mgr, clock, factory, st
 
 

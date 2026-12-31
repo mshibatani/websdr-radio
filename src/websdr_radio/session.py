@@ -1,6 +1,6 @@
 """受信接続（常に1本だけ）の管理。
 
-- 節度ルール（時間上限・混雑時の短縮・無人切断）の監視
+- 終了予定（接続先が決める）と無人切断の監視
 - 複数の聴取者への配信、直近の音声の保持、録音
 - 切断理由の記録
 """
@@ -26,30 +26,22 @@ from .sources.base import (
     AudioFrame,
     AudioSource,
     InvalidTuning,
-    NoMultipleConnections,
-    ReceiverBusy,
-    ReceiverDown,
     ReceiverUnreachable,
     SourceError,
+    Station,
     TuneParams,
     WaterfallFrame,
     WaterfallView,
 )
-from .sources.kiwi.directory import ReceiverStatus, StatusFetcher
 
 log = logging.getLogger(__name__)
 
-# factory(host, port, waterfall) waterfall=None なら音声だけの接続
-SourceFactory = Callable[..., AudioSource]
+# stations(host, port) で接続先を作る
+StationFactory = Callable[[str, int], Station]
 
 # ウォーターフォールを最後の人が閉じてから、ウォーターフォール付きの枠を手放すまでの猶予（再読み込み対策）
 WATERFALL_RELEASE_GRACE = 10.0
 WATERFALL_RETRY_INTERVAL = timedelta(minutes=1)
-# 同じIPからの2本目の接続を禁止している受信機で、今の枠がウォーターフォールを使えない枠のとき
-NO_DUP_DETAIL = (
-    "この受信機は同じIPアドレスからの複数の接続を禁止しているため、"
-    "ウォーターフォールを使える枠に移れません（今の枠はウォーターフォールを使えない枠です）"
-)
 Clock = Callable[[], datetime]
 
 
@@ -172,18 +164,13 @@ class _Scan:
 
 @dataclass
 class _Session:
-    host: str
-    port: int
-    name: str
+    station: Station
     params: TuneParams
     source: AudioSource
     started_at: datetime
-    deadline: datetime
+    deadline: datetime | None  # None なら時間の上限なし
     last_activity: datetime
-    last_status_check: datetime
-    users: int | None
-    users_max: int | None
-    band: tuple[float, float] | None
+    last_recheck: datetime
     ring: RingBuffer
     listeners: set[Listener] = field(default_factory=set)
     recording: _Recording | None = None
@@ -202,9 +189,7 @@ class _Session:
     wf_recent: deque[tuple[datetime, WaterfallFrame]] = field(default_factory=lambda: deque(maxlen=200))
     wf_task: asyncio.Task | None = None
     wf_release_task: asyncio.Task | None = None
-    wf_chans: int | None = None  # この受信機のウォーターフォール枠の数（公開一覧から）
     wf_last_try: datetime | None = None  # 最後にウォーターフォール枠を取りに行った時刻
-    wf_no_dup: bool = False  # 受信機が同じIPからの2本目の接続を禁止している（badp=5 で断られた）
 
     def tasks(self) -> list[asyncio.Task]:
         return [
@@ -236,20 +221,16 @@ _RECORDING_NAME = re.compile(r"^[A-Za-z0-9._\-]+\.wav$")
 class SessionManager:
     def __init__(
         self,
-        source_factory: SourceFactory,
-        status_fetcher: StatusFetcher,
+        stations: StationFactory,
         recordings_dir: Path,
         clock: Clock = utcnow,
         tick: float = 1.0,
-        status_interval: timedelta = policy.STATUS_CHECK_INTERVAL,
         waterfall_grace: float = WATERFALL_RELEASE_GRACE,
     ) -> None:
-        self._source_factory = source_factory
-        self._status_fetcher = status_fetcher
+        self._stations = stations
         self.recordings_dir = recordings_dir
         self._clock = clock
         self._tick = tick
-        self._status_interval = status_interval
         self._waterfall_grace = waterfall_grace
         self._session: _Session | None = None
         self._last_end: EndInfo | None = None
@@ -279,30 +260,16 @@ class SessionManager:
     ) -> dict:
         params = TuneParams.build(freq_khz, mode, low_cut, high_cut)
         async with self._lock:
-            # R12: 接続前に空きを確認する。満室・停止中なら今の接続は残したまま断る
-            status = await self._fetch_status(host, port)
-            band = None
-            if status is not None:
-                if status.offline:
-                    raise ReceiverDown("受信機は停止中です")
-                if status.full:
-                    raise ReceiverBusy(
-                        f"受信機が満室です（{status.users}/{status.users_max}）"
-                    )
-                if status.band_low_khz is not None and status.band_high_khz is not None:
-                    band = (status.band_low_khz, status.band_high_khz)
-            _check_band(params, band)
-            free = (
-                policy.free_slots_before_join(status.users, status.users_max)
-                if status is not None
-                else None
-            )
+            # 接続してよいかを先に確かめる。断られたら、今の接続は残す
+            station = self._stations(host, port)
+            await station.check()
+            _check_band(params, station.band)
 
             # R11: 接続は全体で1本だけ。別の受信機に移るときは前の接続を切る
             if self._session is not None:
                 await self._end(self._session, EndReason.SWITCHED)
 
-            source = self._source_factory(host, port, waterfall=None)
+            source = station.open()
             try:
                 await source.connect(params)
             except SourceError:
@@ -314,19 +281,13 @@ class SessionManager:
 
             now = self._clock()
             session = _Session(
-                host=host,
-                port=port,
-                name=status.name if status is not None else "",
+                station=station,
                 params=params,
                 source=source,
                 started_at=now,
-                deadline=policy.initial_deadline(now, free, max_minutes),
+                deadline=station.joined(now, max_minutes),
                 last_activity=now,
-                last_status_check=now,
-                # 接続後の /status には自分も数えられるので、表示もそれに合わせる
-                users=None if status is None or status.users is None else status.users + 1,
-                users_max=None if status is None else status.users_max,
-                band=band,
+                last_recheck=now,
                 ring=RingBuffer(source.sample_rate),
             )
             self._session = session
@@ -335,7 +296,8 @@ class SessionManager:
             session.watchdog_task = asyncio.create_task(self._watchdog(session))
             log.info(
                 "接続: %s:%d %.3f kHz %s（終了予定 %s）",
-                host, port, params.freq_khz, params.mode, session.deadline.isoformat(),
+                host, port, params.freq_khz, params.mode,
+                session.deadline.isoformat() if session.deadline else "なし",
             )
             return self.status()
 
@@ -380,7 +342,7 @@ class SessionManager:
         params = TuneParams.build(
             current.freq_khz if freq_khz is None else freq_khz, new_mode, low_cut, high_cut
         )
-        _check_band(params, session.band)
+        _check_band(params, session.station.band)
         if session.scan is not None:
             # 探している途中でも、人の操作を優先する。元に戻す指示が後から届かないように、終わるのを待つ
             scan = session.scan
@@ -437,7 +399,7 @@ class SessionManager:
         self, session: _Session, scan: _Scan, params: TuneParams, seconds: float,
         checking_khz: float | None,
     ) -> bytes:
-        _check_band(params, session.band)
+        _check_band(params, session.station.band)
         if scan.stopped:
             raise ScanStopped()
         if session.ended:
@@ -502,37 +464,13 @@ class SessionManager:
     def set_waterfall_slots(self, wf_chans: int | None) -> None:
         """受信機のウォーターフォール枠の数を知らせる（公開一覧の「rx8.wf3」の 3）。"""
         if self._session is not None and wf_chans is not None:
-            self._session.wf_chans = wf_chans
-
-    def _wf_usage(self, session: _Session) -> tuple[int, int] | None:
-        """(使用中, 全体) のウォーターフォール枠の数。わからなければ None。"""
-        busy = getattr(session.source, "busy_channels", None)
-        if session.wf_chans is None or busy is None:
-            return None
-        return sum(1 for i in busy if i < session.wf_chans), session.wf_chans
-
-    def _can_attach(self, session: _Session) -> bool:
-        """今の接続にウォーターフォールを付け足せるか（今の枠がウォーターフォールを使える番号か）。"""
-        source = session.source
-        if not hasattr(source, "attach_waterfall"):
-            return False
-        if getattr(source, "waterfall_paused", False):
-            return True  # 止めてあるウォーターフォールを再開する
-        rx_chan = getattr(source, "rx_chan", None)
-        return session.wf_chans is not None and rx_chan is not None and rx_chan < session.wf_chans
+            self._session.station.set_waterfall_slots(wf_chans)
 
     def _try_wide(self, session: _Session) -> None:
-        # 今の枠でウォーターフォールを使えるなら、使用中の枠の数は関係ない（自分の枠も数に入っている）
-        if not self._can_attach(session):
-            if session.wf_no_dup:
-                # 2本目の接続は断られるとわかっているので、受信機に取りに行かない
-                self._set_wf_mode(session, "audio", NO_DUP_DETAIL)
-                return
-            usage = self._wf_usage(session)
-            if usage is not None and usage[0] >= usage[1]:
-                # 空いていないとわかっているときは、受信機に枠を取りに行かない
-                self._set_wf_mode(session, "audio", f"ウォーターフォール枠が{usage[1]}枠すべて使用中です")
-                return
+        refusal = session.station.waterfall_refusal(session.source)
+        if refusal is not None:
+            self._set_wf_mode(session, "audio", refusal)
+            return
         session.wf_last_try = self._clock()
         # 枠の確保には数秒かかることがあるので、待っている間は pending を知らせる
         self._set_wf_mode(session, "pending", "ウォーターフォール付きの枠を確保しています")
@@ -614,27 +552,8 @@ class SessionManager:
                 "speed": view.speed,
             },
             "fps": getattr(session.source, "wf_fps", None) if session.wf_mode == "wide" else None,
-            "slots": self._slots(session),
+            "slots": session.station.slots(session.source),
             "listeners": len(session.wf_listeners),
-        }
-
-    def _auto_retry(self, session: _Session) -> bool:
-        """枠に空きが出たら自動で取りに行くか。
-
-        2本目の接続を禁止している受信機には取りに行かない。今の枠に付け足せる場合は、
-        付け足しに失敗した理由が枠の空きとは関係ないので、自動では繰り返さない（「もう一度試す」は使える）。
-        """
-        return session.wf_chans is not None and not session.wf_no_dup and not self._can_attach(session)
-
-    def _slots(self, session: _Session) -> dict:
-        usage = self._wf_usage(session)
-        busy = getattr(session.source, "busy_channels", None)
-        return {
-            "auto_retry": self._auto_retry(session),
-            "wf_total": session.wf_chans,
-            "wf_used": usage[0] if usage else None,
-            "users": len(busy) if busy is not None else session.users,
-            "users_max": session.users_max,
         }
 
     def _set_wf_mode(self, session: _Session, mode: str, detail: str | None = None) -> None:
@@ -675,20 +594,16 @@ class SessionManager:
             if session.ended or session.wf_mode != "pending":
                 return
             view = session.wf_view or self._default_view(session)
-            if self._can_attach(session):
+            if session.station.can_attach(session.source):
                 await self._attach_wide(session, view)
                 return
-            new = self._source_factory(session.host, session.port, waterfall=view)
+            new = session.station.open(view)
             try:
                 await new.connect(session.params)
             except SourceError as e:
                 await new.close()
                 log.info("ウォーターフォールを使えないため受信音から計算します: %s", e)
-                detail = str(e)
-                if isinstance(e, NoMultipleConnections):
-                    session.wf_no_dup = True
-                    detail = NO_DUP_DETAIL
-                self._set_wf_mode(session, "audio", detail)
+                self._set_wf_mode(session, "audio", session.station.reconnect_failed(e))
                 return
             if session.ended or session.wf_mode != "pending":
                 await new.close()
@@ -741,18 +656,17 @@ class SessionManager:
             if session.wf_mode != "wide":
                 self._set_wf_mode(session, "off")  # pending のまま閉じられた場合は確保を取りやめる
                 return
-            if session.wf_no_dup:
+            if not session.station.can_reconnect:
                 # 2本目の接続は断られるので、音声だけの枠には移らずにウォーターフォールの受信だけ止める
                 await self._pause_wide(session)
                 log.info("ウォーターフォールの受信を止めました（同じIPからの複数の接続を禁止している受信機）")
                 return
-            new = self._source_factory(session.host, session.port, waterfall=None)
+            new = session.station.open()
             try:
                 await new.connect(session.params)
             except SourceError as e:
                 await new.close()
-                if isinstance(e, NoMultipleConnections):
-                    session.wf_no_dup = True
+                session.station.reconnect_failed(e)
                 # 枠を移れなかったときは、ウォーターフォールの受信だけ止めて今の枠を使い続ける
                 log.info("音声だけの枠に移れなかったため、ウォーターフォールの受信だけ止めます: %s", e)
                 await self._pause_wide(session)
@@ -829,18 +743,16 @@ class SessionManager:
         if session is None:
             return {"connected": False, "last_end": last_end}
         now = self._clock()
-        p = session.params
+        p, station = session.params, session.station
         return {
             "connected": True,
             "receiver": {
-                "host": session.host,
-                "port": session.port,
-                "name": session.name,
-                "users": session.users,
-                "users_max": session.users_max,
-                "free_slots": policy.free_slots_while_connected(
-                    session.users, session.users_max
-                ),
+                "host": station.host,
+                "port": station.port,
+                "name": station.name,
+                "users": station.users,
+                "users_max": station.users_max,
+                "free_slots": station.free_slots,
             },
             "freq_khz": p.freq_khz,
             "mode": p.mode,
@@ -849,8 +761,10 @@ class SessionManager:
             "high_cut": p.high_cut,
             "sample_rate": session.source.sample_rate,
             "started_at": session.started_at.isoformat(),
-            "ends_at": session.deadline.isoformat(),
-            "remaining_seconds": max(0, int((session.deadline - now).total_seconds())),
+            "ends_at": None if session.deadline is None else session.deadline.isoformat(),
+            "remaining_seconds": None
+            if session.deadline is None
+            else max(0, int((session.deadline - now).total_seconds())),
             "idle_seconds": int((now - session.last_activity).total_seconds()),
             "rssi_dbm": None if session.rssi_dbm is None else round(session.rssi_dbm, 1),
             "receiver_limit": _limit_dict(getattr(session.source, "receiver_limit", None)),
@@ -862,7 +776,7 @@ class SessionManager:
                 "mode": session.wf_mode,
                 "detail": session.wf_detail,
                 "listeners": len(session.wf_listeners),
-                "slots": self._slots(session),
+                "slots": session.station.slots(session.source),
             },
             "last_end": last_end,
         }
@@ -943,13 +857,6 @@ class SessionManager:
             raise NotConnected("受信機に接続していません")
         return self._session
 
-    async def _fetch_status(self, host: str, port: int) -> ReceiverStatus | None:
-        try:
-            return await self._status_fetcher(host, port)
-        except Exception as e:  # noqa: BLE001 — わからないときは R13 の安全側（10分）で扱う
-            log.info("/status を取得できませんでした（%s:%d）: %s", host, port, e)
-            return None
-
     async def _reader(self, session: _Session) -> None:
         source = session.source
         try:
@@ -990,7 +897,7 @@ class SessionManager:
         while True:
             await asyncio.sleep(self._tick)
             now = self._clock()
-            if now >= session.deadline:
+            if session.deadline is not None and now >= session.deadline:
                 await self._end(session, EndReason.TIME_LIMIT)
                 return
             if policy.is_idle(
@@ -1001,9 +908,9 @@ class SessionManager:
             ):
                 await self._end(session, EndReason.IDLE)
                 return
-            if now - session.last_status_check >= self._status_interval:
-                session.last_status_check = now
-                await self._recheck_status(session)
+            if session.deadline is not None and now - session.last_recheck >= session.station.recheck_interval:
+                session.last_recheck = now
+                await self._recheck(session, session.deadline)
             self._retry_wide_when_free(session, now)
 
     def _watchers(self) -> int:
@@ -1014,29 +921,17 @@ class SessionManager:
         """表示できなかったウォーターフォールの枠に空きが出たら、もう一度取りに行く（1分に1回まで）。"""
         if session.wf_mode != "audio" or not session.wf_listeners:
             return
-        if not self._auto_retry(session):
-            return
-        usage = self._wf_usage(session)
-        if usage is None or usage[0] >= usage[1]:
+        if not session.station.should_retry(session.source):
             return
         if session.wf_last_try is not None and now - session.wf_last_try < WATERFALL_RETRY_INTERVAL:
             return
-        log.info("ウォーターフォール枠に空きが出たので、もう一度取りに行きます（%d/%d 使用中）", *usage)
+        log.info("ウォーターフォール枠に空きが出たので、もう一度取りに行きます")
         self._try_wide(session)
 
-    async def _recheck_status(self, session: _Session) -> None:
-        """R14: 混んできたら上限を縮める。確認に失敗したら何もしない（E8）。"""
-        try:
-            status = await self._status_fetcher(session.host, session.port)
-        except Exception as e:  # noqa: BLE001
-            log.info("/status の再確認に失敗しました: %s", e)
-            return
-        free = policy.free_slots_while_connected(status.users, status.users_max)
-        if free is None:
-            return
-        session.users, session.users_max = status.users, status.users_max
-        new_deadline = policy.shrink_deadline(self._clock(), session.deadline, free)
-        if new_deadline < session.deadline:
+    async def _recheck(self, session: _Session, deadline: datetime) -> None:
+        """接続先の混み具合に合わせて、終了予定を早める。"""
+        new_deadline = await session.station.recheck(deadline, self._clock)
+        if new_deadline < deadline:
             log.info("受信機が混んできたため終了予定を %s に早めます", new_deadline.isoformat())
             session.deadline = new_deadline
 
@@ -1048,10 +943,10 @@ class SessionManager:
             self._session = None
         if session.scan is not None:
             session.scan.stop()
-        info = EndInfo(reason, self._clock(), session.host, session.port, detail)
+        info = EndInfo(reason, self._clock(), session.station.host, session.station.port, detail)
         self._last_end = info
         self._notify("on_end", info)
-        log.info("切断: %s:%d 理由=%s %s", session.host, session.port, reason.value, detail or "")
+        log.info("切断: %s:%d 理由=%s %s", session.station.host, session.station.port, reason.value, detail or "")
 
         current = asyncio.current_task()
         others = [t for t in session.tasks() if t is not current]
@@ -1076,7 +971,7 @@ class SessionManager:
         return rec.to_dict()
 
     def _unique_recording_path(self, session: _Session, now: datetime) -> Path:
-        host = re.sub(r"[^A-Za-z0-9.\-]", "_", session.host)
+        host = re.sub(r"[^A-Za-z0-9.\-]", "_", session.station.host)
         p = session.params
         base = f"{now:%Y%m%d-%H%M%S}Z_{host}_{p.freq_khz:.1f}kHz_{p.mode}"
         for i in itertools.count():

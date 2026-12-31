@@ -18,6 +18,7 @@ from websdr_radio.plugins import (
 )
 from websdr_radio.session import Conflict, NotConnected, SessionManager
 from websdr_radio.sources.kiwi.directory import DirectoryCache
+from websdr_radio.sources.kiwi.station import kiwi_stations
 
 PCM = b"\x01\x00" * 512
 
@@ -65,7 +66,7 @@ async def env(tmp_path):
     clock = FakeClock()
     factory = SourceFactory()
     mgr = SessionManager(
-        factory, FakeStatus(status(users=0, users_max=8)), tmp_path / "rec",
+        kiwi_stations(factory, FakeStatus(status(users=0, users_max=8))), tmp_path / "rec",
         clock=clock, tick=0.002, waterfall_grace=0.02,
     )
     plugin = EchoPlugin()
@@ -326,7 +327,7 @@ class ButtonOnly:
 @pytest.fixture
 async def button_env(tmp_path):
     factory = SourceFactory()
-    mgr = SessionManager(factory, FakeStatus(status(users=0, users_max=8)), tmp_path / "rec",
+    mgr = SessionManager(kiwi_stations(factory, FakeStatus(status(users=0, users_max=8))), tmp_path / "rec",
                          clock=FakeClock(), tick=0.002)
     plugin = ButtonOnly()
     host = PluginHost({"b": plugin}, tmp_path / "data", FakeClock())
@@ -425,7 +426,7 @@ def test_api(tmp_path):
     _make(tmp_path / "p" / "bad", __init__="1/0")
     factory = SourceFactory()
     st = FakeStatus(status(users=1, users_max=8))
-    mgr = SessionManager(factory, st, tmp_path / "rec", clock=FakeClock(), tick=0.002)
+    mgr = SessionManager(kiwi_stations(factory, st), tmp_path / "rec", clock=FakeClock(), tick=0.002)
 
     async def fetch():
         return "var kiwisdr_com = [];"

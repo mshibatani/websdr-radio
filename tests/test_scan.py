@@ -9,6 +9,7 @@ from websdr_radio import plugins as pl
 from websdr_radio import session as ses
 from websdr_radio.plugins import PluginHost, Probe
 from websdr_radio.session import Conflict, NotConnected, SessionManager
+from websdr_radio.sources.kiwi.station import kiwi_stations
 
 SECOND = b"\x01\x00" * 12000
 
@@ -38,7 +39,7 @@ class Wanderer:
 @pytest.fixture
 async def env(tmp_path):
     factory = SourceFactory()
-    mgr = SessionManager(factory, FakeStatus(status(users=0, users_max=8)), tmp_path / "rec",
+    mgr = SessionManager(kiwi_stations(factory, FakeStatus(status(users=0, users_max=8))), tmp_path / "rec",
                          clock=FakeClock(), tick=0.002)
     plugin = Wanderer()
     host = PluginHost({"w": plugin}, tmp_path / "data", FakeClock())

@@ -38,6 +38,7 @@ from .sources.kiwi.directory import (
     http_fetcher,
     http_status_fetcher,
 )
+from .sources.kiwi.station import kiwi_stations
 
 log = logging.getLogger(__name__)
 
@@ -94,10 +95,12 @@ def create_app(
     directory = directory or DirectoryCache(http_fetcher(http, settings.directory_url))
     favorites = favorites or FavoriteStore(settings.data_dir / "favorites.json")
     manager = manager or SessionManager(
-        source_factory=lambda host, port, waterfall=None: KiwiClient(
-            host, port, ident_user=settings.ident_user, waterfall=waterfall
+        stations=kiwi_stations(
+            lambda host, port, waterfall=None: KiwiClient(
+                host, port, ident_user=settings.ident_user, waterfall=waterfall
+            ),
+            status_fetcher,
         ),
-        status_fetcher=status_fetcher,
         recordings_dir=settings.recordings_dir,
     )
     plugins = plugins or PluginHost(load_plugins(settings.plugins_dir), settings.data_dir)

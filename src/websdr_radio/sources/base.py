@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import AsyncIterator, Protocol
+from datetime import datetime, timedelta
+from typing import AsyncIterator, Callable, Protocol
 
 MODES = ("am", "usb", "lsb", "cw", "nbfm")
 
@@ -158,3 +159,51 @@ class AudioSource(Protocol):
 
     async def close(self) -> None:
         """切断する。何度呼んでもよい。"""
+
+
+class Station(Protocol):
+    """接続先1つ。接続してよいか、いつまで使えるか、ウォーターフォールをどう用意するかを決める。
+
+    公開受信機と自分の無線機では決まりが違うので、SessionManager はその違いを知らずに、ここに尋ねる。
+    """
+
+    host: str
+    port: int
+    name: str
+    users: int | None  # 使用中の枠の数（自分を含む）。枠の考え方がなければ None
+    users_max: int | None
+    free_slots: int | None
+    band: tuple[float, float] | None  # 受けられる周波数の範囲（kHz）。わからなければ None
+    recheck_interval: timedelta  # 接続中に recheck を呼ぶ間隔（時間の上限があるときだけ）
+
+    async def check(self) -> None:
+        """接続前に呼ばれる。接続してはいけないなら SourceError を投げる。"""
+
+    def open(self, waterfall: WaterfallView | None = None) -> AudioSource:
+        """新しい接続を作る（まだつながない）。waterfall を渡すと、ウォーターフォール付き。"""
+
+    def joined(self, now: datetime, max_minutes: int | None) -> datetime | None:
+        """接続できた。終了予定時刻を返す。時間の上限がなければ None。"""
+
+    async def recheck(self, deadline: datetime, clock: Callable[[], datetime]) -> datetime:
+        """混み具合を確かめ直し、新しい終了予定時刻を返す。延ばしてはいけない。"""
+
+    def set_waterfall_slots(self, wf_chans: int) -> None:
+        """公開一覧でわかったウォーターフォール枠の数。枠の考え方がなければ何もしない。"""
+
+    def waterfall_refusal(self, source: AudioSource) -> str | None:
+        """ウォーターフォールを使えないとわかっていれば、その理由。None なら試してよい。"""
+
+    def can_attach(self, source: AudioSource) -> bool:
+        """今の接続に付け足せるか。False なら、ウォーターフォール付きの接続を開き直す。"""
+
+    can_reconnect: bool  # ウォーターフォールの有無を変えるために、接続を開き直してよいか
+
+    def reconnect_failed(self, error: SourceError) -> str:
+        """開き直せなかった。画面に出す理由を返す。"""
+
+    def should_retry(self, source: AudioSource) -> bool:
+        """使えなかったウォーターフォールを、自動でもう一度試してよいか。"""
+
+    def slots(self, source: AudioSource) -> dict:
+        """画面に出す枠の状況: auto_retry, wf_total, wf_used, users, users_max。"""

@@ -15,6 +15,7 @@ from websdr_radio.plugins import MAX_PROBES, Heard, Spectrum, StreamInfo, load_p
 from websdr_radio.session import SessionManager
 from websdr_radio.sources.base import DEFAULT_PASSBANDS, WaterfallFrame
 from websdr_radio.sources.kiwi.directory import DirectoryCache
+from websdr_radio.sources.kiwi.station import kiwi_stations
 from websdr_radio.waterfall import stack_frames
 
 PLUGINS = Path(__file__).parent.parent / "plugins"
@@ -247,7 +248,7 @@ def test_scan_noise_finds_nothing_and_continues(plugin, mode):
 @pytest.fixture
 def client(tmp_path):
     factory, st = SourceFactory(), FakeStatus(status(users=1, users_max=8))
-    mgr = SessionManager(factory, st, tmp_path / "rec", tick=0.002)
+    mgr = SessionManager(kiwi_stations(factory, st), tmp_path / "rec", tick=0.002)
 
     async def fetch():
         return "var kiwisdr_com = [];"

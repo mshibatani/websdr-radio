@@ -5,7 +5,7 @@ import pytest
 from fakes import FakeClock, FakeStatus, SourceFactory, status, wait_until
 
 from websdr_radio import waterfall as wfcalc
-from websdr_radio.session import NO_DUP_DETAIL, EndInfo, NoAudio, NotConnected, SessionManager
+from websdr_radio.session import EndInfo, NoAudio, NotConnected, SessionManager
 from websdr_radio.sources.base import (
     InvalidTuning,
     NoMultipleConnections,
@@ -15,6 +15,7 @@ from websdr_radio.sources.base import (
     WaterfallUnavailable,
     WaterfallView,
 )
+from websdr_radio.sources.kiwi.station import NO_DUP_DETAIL, kiwi_stations
 
 # ---------------------------------------------------------------- 計算
 
@@ -79,7 +80,7 @@ def env(tmp_path):
     clock = FakeClock()
     factory = SourceFactory()
     st = FakeStatus(status(users=0, users_max=8))
-    mgr = SessionManager(factory, st, tmp_path / "rec", clock=clock, tick=0.002, waterfall_grace=0.02)
+    mgr = SessionManager(kiwi_stations(factory, st), tmp_path / "rec", clock=clock, tick=0.002, waterfall_grace=0.02)
     yield mgr, clock, factory
 
 
@@ -415,7 +416,7 @@ async def test_release_on_no_dup_receiver_pauses_instead_of_swapping(env):
     src = factory.last
     src.rx_chan = 1
     listener, _ = await open_wf(mgr)
-    mgr._session.wf_no_dup = True
+    mgr._session.station.no_dup = True
     mgr.close_waterfall(listener)
     await wait_until(lambda: mgr.status()["waterfall"]["mode"] == "off")
     assert len(factory.created) == 1 and src.waterfall_stopped and not src.closed

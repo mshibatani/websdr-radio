@@ -12,6 +12,7 @@ from websdr_radio.config import Settings
 from websdr_radio.session import SessionManager
 from websdr_radio.sources.base import ReceiverAuthRequired, ReceiverUnreachable
 from websdr_radio.sources.kiwi.directory import DirectoryCache
+from websdr_radio.sources.kiwi.station import kiwi_stations
 
 LISTING = """var kiwisdr_com = [
  {"id":"a","status":"active","offline":"no","name":"Chiba SDR","loc":"Chiba, Japan",
@@ -31,7 +32,7 @@ def ctx(tmp_path):
     factory = SourceFactory()
     st = FakeStatus(status(users=1, users_max=8))
     clock = FakeClock()
-    mgr = SessionManager(factory, st, tmp_path / "rec", clock=clock, tick=0.002)
+    mgr = SessionManager(kiwi_stations(factory, st), tmp_path / "rec", clock=clock, tick=0.002)
 
     async def fetch():
         return LISTING
@@ -222,7 +223,7 @@ def test_index_page(ctx):
 
 def test_shutdown_closes_receiver(tmp_path):
     factory = SourceFactory()
-    mgr = SessionManager(factory, FakeStatus(), tmp_path, tick=0.01)
+    mgr = SessionManager(kiwi_stations(factory, FakeStatus()), tmp_path, tick=0.01)
     app = create_app(Settings(recordings_dir=tmp_path, data_dir=tmp_path), manager=mgr, status_fetcher=FakeStatus())
     with TestClient(app) as client:
         client.post("/api/session", json=START)
