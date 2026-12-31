@@ -66,7 +66,7 @@ class AutoTunePlugin:
                 # 移る前の音が残っていたり、一瞬の雑音だったりしないか、聞く位置を変えて確かめる
                 listens += 1
                 low_again = found.tune_khz - width / 2 + (0.4 if up else -0.4)
-                again = _signals_in((yield _probe(low_again)), low_again, stream)
+                again = _signals_in((yield _probe(low_again, found.tune_khz)), low_again, stream)
                 same = [
                     s
                     for s in again
@@ -115,9 +115,16 @@ class AutoTunePlugin:
         return _move(found)
 
 
-def _probe(low_khz: float) -> Probe:
+def _probe(low_khz: float, checking_khz: float | None = None) -> Probe:
     """low_khz から上を、一度に聞ける幅だけ聞く。"""
-    return Probe(low_khz - LOW_HZ / 1000, "usb", LOW_HZ - 100, HIGH_HZ + 100, LISTEN_S)
+    return Probe(
+        low_khz - LOW_HZ / 1000,
+        "usb",
+        LOW_HZ - 100,
+        HIGH_HZ + 100,
+        LISTEN_S,
+        checking_khz,
+    )
 
 
 def _signals_in(heard: Heard, low_khz: float, stream) -> list[Signal]:

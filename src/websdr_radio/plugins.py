@@ -80,6 +80,7 @@ class Probe:
     low_cut: int
     high_cut: int
     seconds: float
+    checking_khz: float | None = None  # 見つけた信号を確かめ直しているとき、その周波数（画面に出す）
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ class Receiver(Protocol):
 
     def recent_waterfall(self) -> list[WaterfallFrame] | None: ...
 
-    def scan(self) -> AbstractAsyncContextManager[Callable[[TuneParams, float], Awaitable[bytes]]]: ...
+    def scan(self) -> AbstractAsyncContextManager[Callable[[TuneParams, float, float | None], Awaitable[bytes]]]: ...
 
 
 class ButtonPlugin(Protocol):
@@ -573,7 +574,7 @@ class PluginHost:
                     if isinstance(step, dict) or loop.time() > end:
                         break
                     params = TuneParams.build(step.freq_khz, step.mode, step.low_cut, step.high_cut)
-                    pcm = await listen(params, min(step.seconds, MAX_PROBE_S))
+                    pcm = await listen(params, min(step.seconds, MAX_PROBE_S), step.checking_khz)
                     assert self._stream is not None
                     heard = Heard(np.frombuffer(pcm, "<i2"), self._stream.info.sample_rate)
                     step = await asyncio.to_thread(advance, heard)

@@ -304,10 +304,21 @@ def make_live(source, signals, stale=1.0):
 def test_button_without_waterfall_listens_around(client):
     source = connect(client)
     make_live(source, [("cw", 7020, 15), ("cw", 7031.8, 15)])
+    tune, shown = source.tune, []
+
+    async def watched(params):
+        shown.append(client.mgr.status()["scan"])
+        await tune(params)
+
+    source.tune = watched
     answer = client.post(URL + "up").json()
     assert answer["moved"] and answer["session"]["mode"] == "cw"
     assert answer["session"]["freq_khz"] == pytest.approx(7031.8, abs=0.03)
-    assert answer["session"]["scanning"] is False
+    assert answer["session"]["scanning"] is False and answer["session"]["scan"] is None
+    # 探す範囲は上へ進み、見つけた信号は確かめ直していることがわかる
+    around = [s["low_khz"] for s in shown if s and s["checking_khz"] is None]
+    assert len(around) >= 2 and around == sorted(around)
+    assert any(s and s["checking_khz"] == pytest.approx(7031.8, abs=0.03) for s in shown)
     assert (source.tuned[-1].mode, source.tuned[-1].low_cut, source.tuned[-1].high_cut) == ("cw", 300, 700)
     # CW の解読には、探している間の音を渡さない（見出しは、前の周波数と移った先の2つだけ）
     for _ in range(200):  # 解読は別のスレッドで動く

@@ -162,6 +162,7 @@ class _Scan:
 
     queue: asyncio.Queue[bytes | None] = field(default_factory=asyncio.Queue)
     stopped: bool = False
+    hearing: dict | None = None  # 今聞いている範囲（画面に出す）
     finished: asyncio.Event = field(default_factory=asyncio.Event)  # 元の周波数に戻し終えた
 
     def stop(self) -> None:
@@ -404,7 +405,7 @@ class SessionManager:
     # ------------------------------------------------------------ 信号を探す
 
     @contextlib.asynccontextmanager
-    async def scan(self) -> AsyncIterator[Callable[[TuneParams, float], Awaitable[bytes]]]:
+    async def scan(self) -> AsyncIterator[Callable[[TuneParams, float, float | None], Awaitable[bytes]]]:
         """あちこちの周波数を短く聞く。with の中で listen(params, 秒数) を呼ぶと、そこの音声が返る。
 
         人がボタンを押したときだけ使うこと。回数と時間は呼ぶ側で限る。
@@ -418,7 +419,9 @@ class SessionManager:
         scan = session.scan = _Scan()
         self.touch()
         try:
-            yield lambda params, seconds: self._listen_at(session, scan, params, seconds)
+            yield lambda params, seconds, checking_khz=None: self._listen_at(
+                session, scan, params, seconds, checking_khz
+            )
         finally:
             try:
                 if not session.ended:
@@ -431,13 +434,19 @@ class SessionManager:
                 self.touch()
 
     async def _listen_at(
-        self, session: _Session, scan: _Scan, params: TuneParams, seconds: float
+        self, session: _Session, scan: _Scan, params: TuneParams, seconds: float,
+        checking_khz: float | None,
     ) -> bytes:
         _check_band(params, session.band)
         if scan.stopped:
             raise ScanStopped()
         if session.ended:
             raise NotConnected("受信機に接続していません")
+        scan.hearing = {
+            "low_khz": round(params.carrier_khz + params.low_cut / 1000, 2),
+            "high_khz": round(params.carrier_khz + params.high_cut / 1000, 2),
+            "checking_khz": checking_khz,
+        }
         await session.source.tune(params)
         while not scan.queue.empty():
             scan.queue.get_nowait()
@@ -848,6 +857,7 @@ class SessionManager:
             "listeners": len(session.listeners),
             "recording": session.recording.to_dict() if session.recording else None,
             "scanning": session.scan is not None,
+            "scan": session.scan.hearing if session.scan else None,
             "waterfall": {
                 "mode": session.wf_mode,
                 "detail": session.wf_detail,

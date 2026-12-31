@@ -575,7 +575,7 @@ function render(s) {
     wf.slots = s.waterfall.slots;
     if (wf.mode === "audio") renderWfUnavailable();
   }
-  $("live-freq").textContent = `${s.freq_khz.toFixed(Number.isInteger(Math.round(s.freq_khz * 100) / 10) ? 1 : 2)} kHz ${s.mode.toUpperCase()}`;
+  $("live-freq").textContent = s.scan ? scanText(s.scan) : `${s.freq_khz.toFixed(Number.isInteger(Math.round(s.freq_khz * 100) / 10) ? 1 : 2)} kHz ${s.mode.toUpperCase()}`;
   $("live-receiver").textContent = `${s.receiver.name || s.receiver.host}（${s.receiver.host}:${s.receiver.port}）`;
   const r = s.receiver;
   $("live-users").textContent = r.users_max == null ? "不明" : `${r.users}/${r.users_max} 使用中（空き ${r.free_slots}）`;
@@ -710,6 +710,13 @@ function pluginPanel(state) {
   return p;
 }
 
+// 探している間、今聞いている範囲（確かめ直しているときは、その信号の周波数）
+function scanText(scan) {
+  return scan.checking_khz != null
+    ? `${scan.checking_khz.toFixed(2)} kHz を確認中`
+    : `${scan.low_khz.toFixed(1)}〜${scan.high_khz.toFixed(1)} kHz を探索中`;
+}
+
 // 人が押したときだけ、サーバーが信号を探して同調する。ウォーターフォールがないときは、聞いて回るので30秒ほどかかる
 async function pressPlugin(p, button) {
   clearTimeout(tuneTimer); // 送信待ちの同調が後から割り込まないように
@@ -717,14 +724,22 @@ async function pressPlugin(p, button) {
   p.pressing = true;
   p.error.textContent = p.info.textContent = "";
   for (const b of p.buttons) b.disabled = true;
-  const slow = setTimeout(() => { p.info.textContent = "音を聞きながら探しています…（最長40秒ほど）"; p.stop.hidden = false; }, 400);
+  const showScan = async () => {
+    const s = await api("GET", "/api/session").catch(() => null);
+    if (!p.pressing || !s?.scan) return; // 返事を待つ間に終わっていたら、結果の表示を上書きしない
+    render(s);
+    p.info.textContent = `音を聞きながら探しています… ${scanText(s.scan)}（最長40秒ほど）`;
+    p.stop.hidden = false;
+  };
+  const watch = setInterval(showScan, 500);
   try {
     const r = await api("POST", `/api/plugins/${p.name}/buttons/${button}`);
+    p.pressing = false;
     if (r.moved) $("tune-freq").value = r.session.freq_khz;
     render(r.session);
     p.info.textContent = r.detail;
   } catch (e) { p.error.textContent = e.message; }
-  clearTimeout(slow);
+  clearInterval(watch);
   p.stop.hidden = true;
   if (p.error.textContent) p.info.textContent = "";
   p.pressing = false;

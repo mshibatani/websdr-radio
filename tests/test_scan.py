@@ -81,6 +81,8 @@ async def _scanning(mgr, source, host):
     task = asyncio.create_task(host.press("w", "up", mgr))
     await wait_until(lambda: source.tuned)
     assert mgr.status()["scanning"] is True
+    # 今聞いている範囲がわかる（USB 7100 kHz の 200〜5400 Hz）
+    assert mgr.status()["scan"] == {"low_khz": 7100.2, "high_khz": 7105.4, "checking_khz": None}
     return task
 
 
@@ -95,7 +97,7 @@ async def test_stop_returns_to_the_original_frequency(env):
     assert mgr.stop_scan() is True
     assert "止めました" in (await task)["detail"]
     assert source.tuned[-1].freq_khz == 7010 and plugin.closed
-    assert mgr.status()["scanning"] is False
+    assert mgr.status()["scanning"] is False and mgr.status()["scan"] is None
 
 
 async def test_tuning_by_hand_wins(env):
