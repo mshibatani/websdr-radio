@@ -1,4 +1,4 @@
-"""`python -m rig_link アドレス` で、今の周波数とモードを出す（読むだけ）。"""
+"""`python -m rig_link <ログソフトのMacのIPアドレス>` で、今の周波数とモードを出す（読むだけ）。"""
 
 import argparse
 import asyncio

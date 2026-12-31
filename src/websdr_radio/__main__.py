@@ -13,7 +13,7 @@ from .sources.rig import config as rig_config
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m websdr_radio")
-    parser.add_argument("--setup-rig", action="store_true", help="自分の無線機（IC-705）のアドレスとパスワードを設定する")
+    parser.add_argument("--setup-rig", action="store_true", help="自分の無線機（IC-705）の IP アドレスとパスワードを設定する。Icom Server（ネットワーク接続）のみ対応")
     args = parser.parse_args()
     settings = Settings.from_env()
     if args.setup_rig:

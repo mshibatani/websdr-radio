@@ -99,6 +99,7 @@
     <button class="primary" id="connect">接続して聴く</button>
     <button id="connect-rig" hidden title="周波数とモードは、無線機のダイヤルに従います">自分の無線機を聴く</button>
   </div>
+  <p class="note" id="rig-note" hidden>「自分の無線機」は、今は Icom Server（IC-705 のネットワーク接続）のみ対応しています。周波数とモードは無線機のダイヤルに従います。</p>
   <div class="waiting" id="connect-state" hidden></div>
   <div class="error" id="connect-error"></div>
 </section>
@@ -463,7 +464,7 @@ async function connectRig() {
 // 無線機の設定（data/rig.json）があるときだけ、ボタンを出す
 async function loadRig() {
   const r = await api("GET", "/api/rig").catch(() => ({ configured: false }));
-  $("connect-rig").hidden = !r.configured;
+  $("connect-rig").hidden = $("rig-note").hidden = !r.configured;
   if (r.detail) $("connect-error").textContent = r.detail;
 }
 
