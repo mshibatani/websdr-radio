@@ -1,5 +1,6 @@
 """`uv run python -m websdr_radio` で起動する。"""
 
+import argparse
 import logging
 from logging.handlers import RotatingFileHandler
 
@@ -7,10 +8,17 @@ import uvicorn
 
 from .api import create_app
 from .config import Settings
+from .sources.rig import config as rig_config
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m websdr_radio")
+    parser.add_argument("--setup-rig", action="store_true", help="自分の無線機（IC-705）のアドレスとパスワードを設定する")
+    args = parser.parse_args()
     settings = Settings.from_env()
+    if args.setup_rig:
+        rig_config.setup(settings.data_dir / rig_config.FILE_NAME)
+        return
     # 切断の原因を後から調べられるように、画面に出すログをファイルにも残す（data/websdr-radio.log、1MB×3世代）
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     file_handler = RotatingFileHandler(

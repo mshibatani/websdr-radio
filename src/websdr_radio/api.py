@@ -39,6 +39,8 @@ from .sources.kiwi.directory import (
     http_status_fetcher,
 )
 from .sources.kiwi.station import kiwi_stations
+from .sources.rig import config as rig_config
+from .sources.rig.station import RigStation
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +57,7 @@ _SOURCE_ERROR_STATUS = {
     "receiver_unreachable": 504,
     "invalid_tuning": 422,
     "waterfall_unavailable": 409,
+    "tuning_locked": 409,
 }
 
 
@@ -94,6 +97,7 @@ def create_app(
     status_fetcher = status_fetcher or http_status_fetcher(http)
     directory = directory or DirectoryCache(http_fetcher(http, settings.directory_url))
     favorites = favorites or FavoriteStore(settings.data_dir / "favorites.json")
+    rig_file = settings.data_dir / rig_config.FILE_NAME
     manager = manager or SessionManager(
         stations=kiwi_stations(
             lambda host, port, waterfall=None: KiwiClient(
@@ -232,6 +236,30 @@ def create_app(
         except OSError:
             log.exception("⭐の記録を保存できませんでした")
         return status
+
+    # ------------------------------------------------------------ 自分の無線機
+
+    @app.get("/api/rig")
+    async def get_rig():
+        """自分の無線機が設定してあるか。ユーザー名とパスワードは返さない。"""
+        try:
+            config = rig_config.load(rig_file)
+        except rig_config.RigConfigError as e:
+            return {"configured": False, "detail": str(e)}
+        return {"configured": config is not None, "detail": None}
+
+    @app.post("/api/rig/session")
+    async def start_rig_session():
+        """自分の無線機につなぐ。周波数とモードは、無線機の今の設定に従う。"""
+        try:
+            config = rig_config.load(rig_file)
+        except rig_config.RigConfigError as e:
+            raise HTTPException(409, str(e)) from e
+        if config is None:
+            raise HTTPException(
+                409, "無線機の設定がありません。`uv run python -m websdr_radio --setup-rig` で設定してください"
+            )
+        return await manager.start_station(RigStation(config))
 
     @app.get("/api/session")
     async def get_session():

@@ -28,6 +28,8 @@ NO_DUP_DETAIL = (
 class KiwiStation:
     """接続先の受信機1台。Station（sources/base.py）の KiwiSDR 版。"""
 
+    tunable = True
+
     def __init__(
         self,
         host: str,

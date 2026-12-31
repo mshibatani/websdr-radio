@@ -137,6 +137,12 @@ class WaterfallUnavailable(SourceError):
     code = "waterfall_unavailable"
 
 
+class TuningLocked(SourceError):
+    """接続先の側でしか周波数を変えられない（自分の無線機のダイヤルなど）。"""
+
+    code = "tuning_locked"
+
+
 class AudioSource(Protocol):
     """1本の受信接続。"""
 
@@ -144,6 +150,8 @@ class AudioSource(Protocol):
     end_reason: str | None  # 受信機側から切られたときの理由（わからなければ None）
     receiver_limit: ReceiverLimit | None  # 受信機側の時間制限の残り（なければ None）
     busy_channels: frozenset[int] | None  # 受信機の使用中の枠の番号（わからなければ None）
+    # 任意: dial（TuneParams）。接続先の側で変わる周波数・モード。あれば、こちらの状態がそれに従う
+    # 任意: waterfall_range（(左端 kHz, 幅 kHz)）。ウォーターフォールの範囲を接続先が決めるとき
 
     async def connect(self, params: TuneParams) -> None:
         """接続し、params で受信を始める。失敗したら SourceError を投げる。"""
@@ -174,6 +182,7 @@ class Station(Protocol):
     users_max: int | None
     free_slots: int | None
     band: tuple[float, float] | None  # 受けられる周波数の範囲（kHz）。わからなければ None
+    tunable: bool  # こちらから周波数を変えられるか。False なら tune を呼ばない
     recheck_interval: timedelta  # 接続中に recheck を呼ぶ間隔（時間の上限があるときだけ）
 
     async def check(self) -> None:

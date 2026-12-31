@@ -11,7 +11,11 @@ dependencies = [
     "websockets>=13",
     "httpx>=0.27",
     "numpy>=2.5.5",
+    "rig-link",
 ]
+
+[tool.uv.sources]
+rig-link = { path = "packages/rig_link", editable = true }
 
 [dependency-groups]
 dev = [
@@ -29,4 +33,4 @@ packages = ["src/websdr_radio"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests"]
+testpaths = ["tests", "packages/rig_link/tests"]

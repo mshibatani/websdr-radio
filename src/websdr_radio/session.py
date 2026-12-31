@@ -30,6 +30,7 @@ from .sources.base import (
     SourceError,
     Station,
     TuneParams,
+    TuningLocked,
     WaterfallFrame,
     WaterfallView,
 )
@@ -259,9 +260,16 @@ class SessionManager:
         max_minutes: int | None = None,
     ) -> dict:
         params = TuneParams.build(freq_khz, mode, low_cut, high_cut)
+        return await self.start_station(self._stations(host, port), params, max_minutes)
+
+    async def start_station(
+        self, station: Station, params: TuneParams | None = None, max_minutes: int | None = None
+    ) -> dict:
+        """接続先を指定してつなぐ。周波数を接続先の側で決めるもの（自分の無線機）では、params は要らない。"""
+        params = params or TuneParams.build(7000.0, "cw")  # つながったら、接続先の値（dial）に置き換わる
+        host, port = station.host, station.port
         async with self._lock:
             # 接続してよいかを先に確かめる。断られたら、今の接続は残す
-            station = self._stations(host, port)
             await station.check()
             _check_band(params, station.band)
 
@@ -279,6 +287,7 @@ class SessionManager:
                 await source.close()
                 raise ReceiverUnreachable(f"受信機に接続できませんでした: {e}") from e
 
+            params = getattr(source, "dial", None) or params
             now = self._clock()
             session = _Session(
                 station=station,
@@ -333,6 +342,7 @@ class SessionManager:
         high_cut: int | None = None,
     ) -> dict:
         session = self._require()
+        _check_tunable(session.station)
         current = session.params
         new_mode = (mode or current.mode).lower()
         if new_mode == current.mode:
@@ -374,6 +384,7 @@ class SessionManager:
         この間は、解析プラグインに音声を渡さず、画面の周波数も変えない。終わると元の周波数に戻る。
         """
         session = self._require()
+        _check_tunable(session.station)
         if session.recording is not None:
             raise Conflict("録音中は、周波数を動かして信号を探せません")
         if session.scan is not None:
@@ -501,6 +512,8 @@ class SessionManager:
             base.center_khz if center_khz is None else center_khz,
             base.speed if speed is None else speed,
         )
+        if session.wf_mode == "wide" and hasattr(session.source, "waterfall_range"):
+            raise TuningLocked("ウォーターフォールの範囲は、無線機のスコープの設定で変えてください")
         await self._apply_view(session, view)
         self.touch()
         return self.waterfall_status()
@@ -540,16 +553,21 @@ class SessionManager:
     def _waterfall_event(self, session: _Session) -> dict:
         view = session.wf_view or self._default_view(session)
         span = wfcalc.view_span_khz(view, self._full_span(session))
+        start = view.center_khz - span / 2
+        own_range = getattr(session.source, "waterfall_range", None) if session.wf_mode == "wide" else None
+        if own_range is not None:
+            start, span = own_range
         return {
             "type": "mode",
             "mode": session.wf_mode,
             "detail": session.wf_detail,
             "view": {
                 "zoom": view.zoom,
-                "center_khz": view.center_khz,
-                "start_khz": view.center_khz - span / 2,
+                "center_khz": view.center_khz if own_range is None else start + span / 2,
+                "start_khz": start,
                 "span_khz": span,
                 "speed": view.speed,
+                "fixed": own_range is not None,  # 範囲は接続先が決めるので、こちらからは変えられない
             },
             "fps": getattr(session.source, "wf_fps", None) if session.wf_mode == "wide" else None,
             "slots": session.station.slots(session.source),
@@ -707,8 +725,13 @@ class SessionManager:
         source = session.source
         detail = "受信機からウォーターフォールが切られました"
         try:
+            follows = hasattr(source, "waterfall_range")
             async for frame in source.waterfall_frames():
-                session.wf_last = frame
+                last, session.wf_last = session.wf_last, frame
+                if follows and (last is None or (last.start_khz, last.span_khz) != (frame.start_khz, frame.span_khz)):
+                    event = self._waterfall_event(session)
+                    for listener in session.wf_listeners:
+                        listener.push(event)
                 session.wf_recent.append((self._clock(), frame))
                 for listener in session.wf_listeners:
                     listener.push(frame)
@@ -753,6 +776,7 @@ class SessionManager:
                 "users": station.users,
                 "users_max": station.users_max,
                 "free_slots": station.free_slots,
+                "tunable": station.tunable,
             },
             "freq_khz": p.freq_khz,
             "mode": p.mode,
@@ -861,6 +885,7 @@ class SessionManager:
         source = session.source
         try:
             async for frame in source.frames():
+                self._follow_dial(session, source)
                 self._on_frame(session, frame)
         except asyncio.CancelledError:
             raise
@@ -875,6 +900,13 @@ class SessionManager:
         # R19: 受信機側から切られても再接続はしない
         detail = getattr(source, "end_reason", None) or "受信機側から接続が切られました（理由の通知なし）"
         await self._end(session, EndReason.REMOTE, detail)
+
+    def _follow_dial(self, session: _Session, source: AudioSource) -> None:
+        """無線機のダイヤルやモードが変わったら、こちらの状態を合わせる。"""
+        dial = getattr(source, "dial", None)
+        if dial is not None and dial != session.params:
+            session.params = dial
+            self._notify("on_tune", dial, source.sample_rate)
 
     def _on_frame(self, session: _Session, frame: AudioFrame) -> None:
         session.ring.append(frame.pcm)
@@ -991,3 +1023,8 @@ def _check_band(params: TuneParams, band: tuple[float, float] | None) -> None:
         raise InvalidTuning(
             f"この受信機で受けられるのは {low:.0f}〜{high:.0f} kHz です: {params.freq_khz}"
         )
+
+
+def _check_tunable(station: Station) -> None:
+    if not station.tunable:
+        raise TuningLocked("この無線機の周波数は、無線機のダイヤルで変えてください")

@@ -42,6 +42,21 @@ IR_HOST=0.0.0.0 uv run python -m websdr_radio
 
 > **認証はありません。** 家のネットワークの中だけで使ってください。インターネットに公開しないでください。
 
+## 自分の無線機（IC-705）を聴く
+
+IC-705 の Wi-Fi から、受信音とスコープを受けられます。CW・FT8 解読とウォーターフォールも使えます。**受信専用で、送信はできません。**
+
+1. 無線機を Wi-Fi で家の LAN につなぎ、ネットワーク制御を ON にして、ネットワークユーザーの名前とパスワードを決めます。
+2. このサーバーを動かす機械で、アドレスとパスワードを設定します（`data/rig.json` に保存。git には入りません）。
+
+   ```sh
+   uv run python -m websdr_radio --setup-rig
+   ```
+
+3. 画面を開き直し、「自分の無線機を聴く」を押します。
+
+周波数とモードは無線機のダイヤルに従い、画面からは変えられません。詳しくは `docs/specs/rig-link.md` を見てください。
+
 ## 設定（環境変数）
 
 | 変数 | 既定値 | 内容 |
@@ -199,7 +214,9 @@ src/websdr_radio/
   config.py          環境変数からの設定
   sources/base.py    受信元の抽象（KiwiSDR 以外を後から足せるように）
   sources/kiwi/      KiwiSDR の接続・プロトコル・公開一覧
+  sources/rig/       自分の無線機（IC-705）
   static/index.html  ブラウザの画面
+packages/rig_link/   無線機とやり取りする共通部品（受信専用）
 plugins/cw/          CW（モールス）解読プラグイン
 plugins/autotune/    オートチューニングプラグイン
 plugins/ft8/         FT8 解読プラグイン

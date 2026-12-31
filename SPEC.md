@@ -20,7 +20,7 @@
 - 動作確認用の簡易ブラウザUI（受信機を選び、聴きながら周波数を変えられる）
 
 ### やらないこと（今回は対象外）
-- KiwiSDR 以外の受信元（OpenWebRX, WebSDR など）。ただし後から足せるよう受信元の部分は分けておく
+- KiwiSDR と自分の無線機（`docs/specs/rig-link.md`）以外の受信元（OpenWebRX, WebSDR など）。ただし後から足せるよう受信元の部分は分けておく
 - モールス解読・FT8デコード・文字起こしなどの解析処理（この基盤を使う後続アプリで作る）
 - AI向けのインターフェース（MCPサーバーなど）。REST APIを素直に作っておき、後続で包む
 - 送信（KiwiSDR は受信専用のため不可能）
@@ -151,6 +151,7 @@ src/websdr_radio/
       client.py                WebSocket接続、keepalive、音声フレームの受信
       directory.py             公開一覧の取得・解析・キャッシュ、/status の取得
       station.py               KiwiStation: 公開受信機の決まり（空きの確認、時間上限、ウォーターフォール枠、同じIPの2本目の禁止）
+    rig/                       自分の無線機（IC-705）。RigStation / RigSource と設定ファイル。やり取りは packages/rig_link が受け持つ
   session.py                   SessionManager: 接続1本の管理、聴取者への配信、録音、
                                監視タスク（終了予定・無人判定・1分ごとの見直し）、切断理由。受信元の種類は知らず、Station に尋ねる
   api.py                       FastAPIのルート定義、静的ファイルの配信
@@ -168,6 +169,8 @@ tests/
 | GET | `/api/receivers?q=&available=` | 公開一覧（R1〜R3） |
 | GET | `/api/receivers/status?host=&port=` | 個別の空き状況（R4） |
 | POST | `/api/session` | 接続 `{host, port, freq_khz, mode, low_cut?, high_cut?, max_minutes?}`（R6, R11〜R15） |
+| GET | `/api/rig` | 自分の無線機が設定してあるか `{configured, detail}` |
+| POST | `/api/rig/session` | 自分の無線機につなぐ。周波数とモードは無線機に従い、`PATCH /api/session` は409（`tuning_locked`） |
 | GET | `/api/session` | 状態と、直前の切断理由（R8, R18） |
 | PATCH | `/api/session` | チューニング `{freq_khz?, mode?, low_cut?, high_cut?}`（R7） |
 | DELETE | `/api/session` | 切断（R9） |

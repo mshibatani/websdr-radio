@@ -19,6 +19,7 @@ class OwnRig:
     band = (1800.0, 30000.0)
     recheck_interval = timedelta(minutes=1)
     can_reconnect = False
+    tunable = True
 
     def __init__(self, host, port):
         self.host, self.port = host, port

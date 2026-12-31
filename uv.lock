@@ -558,6 +558,11 @@ wheels = [
 ]
 
 [[package]]
+name = "rig-link"
+version = "0.1.0"
+source = { editable = "packages/rig_link" }
+
+[[package]]
 name = "starlette"
 version = "1.11.2"
 source = { registry = "https://pypi.org/simple" }
@@ -705,6 +710,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "numpy" },
+    { name = "rig-link" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
 ]
@@ -720,6 +726,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "numpy", specifier = ">=2.5.5" },
+    { name = "rig-link", editable = "packages/rig_link" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
     { name = "websockets", specifier = ">=13" },
 ]

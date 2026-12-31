@@ -40,6 +40,7 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   .big { font-size: 1.4rem; font-weight: 600; }
   meter { width: 160px; }
+  [hidden] { display: none !important; }
   .wf-wrap { position: relative; margin: 8px 0; user-select: none; }
   .wf-wrap canvas { display: block; width: 100%; image-rendering: pixelated; }
   #wf-scale { height: 28px; background: #111; cursor: crosshair; }
@@ -96,6 +97,7 @@
     </select></label>
     <label>最大 <input type="number" class="short" id="max-minutes" placeholder="自動" min="1" max="60"> 分</label>
     <button class="primary" id="connect">接続して聴く</button>
+    <button id="connect-rig" hidden title="周波数とモードは、無線機のダイヤルに従います">自分の無線機を聴く</button>
   </div>
   <div class="waiting" id="connect-state" hidden></div>
   <div class="error" id="connect-error"></div>
@@ -131,7 +133,7 @@
       <canvas id="wf-canvas" width="1024" height="260"></canvas>
       <div id="wf-tip"></div>
     </div>
-    <p class="note">信号をクリックするとその周波数に合わせます。ウォーターフォールは表示している間だけ受信機の枠を使い、
+    <p class="note" id="wf-note">信号をクリックするとその周波数に合わせます。ウォーターフォールは表示している間だけ受信機の枠を使い、
       閉じると（タブを裏に回したときも）手放します。受信機のウォーターフォール枠が埋まっているときは表示できません。</p>
     <div id="plugins"></div>
     <dl class="status-grid">
@@ -144,7 +146,7 @@
       <dt>聴取者</dt><dd id="live-listeners"></dd>
       <dt>録音</dt><dd id="live-recording"></dd>
     </dl>
-    <div class="row">
+    <div class="row" id="tune-row">
       <button data-step="-1">−1 kHz</button><button data-step="-0.1">−0.1</button>
       <input type="number" class="short" id="tune-freq" step="0.01" min="1" max="30000">
       <button data-step="0.1">+0.1</button><button data-step="1">+1 kHz</button>
@@ -444,6 +446,27 @@ function drawMeter(ts) {
 requestAnimationFrame(drawMeter);
 
 // ---------------------------------------------------------------- 接続・操作
+async function connectRig() {
+  $("connect-error").textContent = "";
+  ensureAudio();
+  setConnecting(true, "無線機に接続しています…");
+  try {
+    render(await api("POST", "/api/rig/session"));
+    listen();
+  } catch (e) {
+    $("connect-error").textContent = e.message;
+  } finally {
+    setConnecting(false);
+  }
+}
+
+// 無線機の設定（data/rig.json）があるときだけ、ボタンを出す
+async function loadRig() {
+  const r = await api("GET", "/api/rig").catch(() => ({ configured: false }));
+  $("connect-rig").hidden = !r.configured;
+  if (r.detail) $("connect-error").textContent = r.detail;
+}
+
 async function connect() {
   const key = serverKey();
   $("connect-error").textContent = "";
@@ -510,18 +533,18 @@ function showServerError() {
 const CONNECT_GIVE_UP_SEC = 30; // 空き確認（最大10秒）＋ 交渉（最大20秒）
 let connectTimer = null;
 
-function setConnecting(on) {
+function setConnecting(on, what) {
   clearInterval(connectTimer);
   const btn = $("connect");
   btn.disabled = on;
   btn.textContent = on ? "接続中…" : "接続して聴く";
-  for (const id of ["host", "port", "max-minutes"]) $(id).disabled = on;
+  for (const id of ["host", "port", "max-minutes", "connect-rig"]) $(id).disabled = on;
   $("connect-state").hidden = !on;
   if (!on) return;
   const started = Date.now();
   const tick = () => {
     const sec = Math.floor((Date.now() - started) / 1000);
-    $("connect-state").textContent =
+    $("connect-state").textContent = what ? `${what} ${sec} 秒経過` :
       `受信機の空きを確認して接続を交渉しています… ${sec} 秒経過` +
       `（応答がなければ最大 ${CONNECT_GIVE_UP_SEC} 秒ほどで中止します）`;
   };
@@ -578,7 +601,11 @@ function render(s) {
   $("live-freq").textContent = s.scan ? scanText(s.scan) : `${s.freq_khz.toFixed(Number.isInteger(Math.round(s.freq_khz * 100) / 10) ? 1 : 2)} kHz ${s.mode.toUpperCase()}`;
   $("live-receiver").textContent = `${s.receiver.name || s.receiver.host}（${s.receiver.host}:${s.receiver.port}）`;
   const r = s.receiver;
-  $("live-users").textContent = r.users_max == null ? "不明" : `${r.users}/${r.users_max} 使用中（空き ${r.free_slots}）`;
+  // 自分の無線機は、無線機のダイヤルで合わせる。周波数を動かす操作は出さない
+  $("tune-row").hidden = r.tunable === false;
+  for (const p of plugins) if (p.panel) p.panel.hidden = r.tunable === false;
+  $("wf-note").hidden = r.tunable === false;
+  $("live-users").textContent = r.tunable === false ? "自分の無線機（周波数は無線機のダイヤルで変えます）" : r.users_max == null ? "不明" : `${r.users}/${r.users_max} 使用中（空き ${r.free_slots}）`;
   meter.statusDbm = s.rssi_dbm;
   $("live-listeners").textContent = `${s.listeners} 人`;
   $("live-recording").textContent = s.recording ? `録音中 ${s.recording.seconds} 秒（${s.recording.name}）` : "していません";
@@ -636,7 +663,7 @@ async function stillListening() {
 function tick() {
   if (!current || !current.connected) return;
   const sec = Math.max(0, Math.round((new Date(current.ends_at) - Date.now()) / 1000));
-  $("live-remaining").textContent = `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, "0")}秒（${new Date(current.ends_at).toLocaleTimeString()} に自動切断）`;
+  $("live-remaining").textContent = current.ends_at == null ? "上限なし（誰も聴いていない状態が2分続くと切断）" : `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, "0")}秒（${new Date(current.ends_at).toLocaleTimeString()} に自動切断）`;
   renderLimit();
 }
 
@@ -684,7 +711,8 @@ function pluginPanel(state) {
   p.buttons = Object.entries(state.buttons || {}).map(([key, textContent]) => el("button", { textContent, onclick: () => pressPlugin(p, key) }));
   p.stop = el("button", { textContent: "止める", hidden: true, onclick: () => api("POST", "/api/scan/stop").catch(() => {}) });
   if (!state.listens && !state.error) { // ボタンだけのプラグイン。スイッチ・保存・文字の欄は出さない
-    $("plugins").append(el("div", { className: "plugin" }, el("div", { className: "row" }, p.title, ...p.buttons, p.stop, p.info), p.error));
+    p.panel = el("div", { className: "plugin" }, el("div", { className: "row" }, p.title, ...p.buttons, p.stop, p.info), p.error); // 周波数を動かすだけのもの
+    $("plugins").append(p.panel);
     pluginState(p, state);
     return p;
   }
@@ -924,6 +952,11 @@ function setWfMode(msg) {
   } else if (msg.mode === "audio") {
     $("wf-mode").textContent = "";
   }
+  if (msg.view.fixed) {
+    $("wf-controls").hidden = true;
+    $("wf-mode").textContent = `無線機のスコープ（${msg.view.span_khz.toFixed(msg.view.span_khz < 10 ? 2 : 1)} kHz幅。範囲は無線機で変えます）`;
+    wfCanvas.style.cursor = scaleCanvas.style.cursor = "default";
+  } else wfCanvas.style.cursor = scaleCanvas.style.cursor = "";
   drawScale();
 }
 
@@ -1103,7 +1136,7 @@ function freqAt(ev) {
 // クリック位置の近くに信号があればその頂上に合わせる（CWのパスバンドは400 Hzと狭く、クリックのずれで外れやすい）。
 // USB/LSBは周波数＝ダイヤルなので中央の分ずらす。CWは周波数＝信号の周波数なのでそのまま。
 function clickTune(ev) {
-  if (!current || !current.connected || wf.mode === "off") return;
+  if (!current || !current.connected || wf.mode === "off" || current.receiver.tunable === false) return;
   const rect = wfCanvas.getBoundingClientRect();
   const px = Math.floor((ev.clientX - rect.left) / rect.width * WF_W);
   const f = (wf.mode === "wide" && snapToSignal(px)) || freqAt(ev);
@@ -1146,6 +1179,7 @@ $("search").onclick = search;
 $("starred-only").onchange = search;
 $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
 $("connect").onclick = connect;
+$("connect-rig").onclick = connectRig;
 $("host").addEventListener("input", showServerError);
 $("port").addEventListener("input", showServerError);
 $("tune-freq").addEventListener("change", () => tune()); // Enter または欄から離れたとき
@@ -1170,6 +1204,7 @@ setInterval(tick, 1000);
 refresh();
 loadRecordings();
 loadPlugins();
+loadRig();
 search();
 showServerError();
 </script>
